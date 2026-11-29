@@ -14,8 +14,8 @@ namespace VSL_NAMESPACE::typed {
     namespace detail {
         struct DescriptorValue {
             impl::BufferRef buffer;
-            std::shared_ptr<impl::ImageImpl> image;
-            std::shared_ptr<impl::SamplerImpl> sampler;
+            impl::ImageRef image;
+            impl::SamplerRef sampler;
             size_t bytes = 0;
             size_t offset = 0;
             ResourceUse use;

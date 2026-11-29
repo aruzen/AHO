@@ -20,7 +20,7 @@ namespace {
         vsl::Buffer<vsl::MemoryType::TRANSFER_DESTINATION, vsl::MemoryProperty::HOST_VISIBLE> destination(device, std::size_t{16});
         auto destination_mapping = destination.data();
         std::weak_ptr<vsl::impl::ResourceHeader> weak_source;
-        std::weak_ptr<vsl::impl::ImageImpl> weak_image = image->data_;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak_image = image->data_.owner();
         {
             auto phase = manager.start_phase<vsl::ComputePhase>();
             {

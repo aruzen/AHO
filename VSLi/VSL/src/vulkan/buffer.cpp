@@ -170,9 +170,9 @@ void VSL_NAMESPACE::BufferAccessor::LocalBufferHolder::write(std::span<const std
 
 std::shared_ptr<VSL_NAMESPACE::ResourceUseState> VSL_NAMESPACE::impl::BufferRef::use_state() const {
     // 状態は実体と同じ確保の中にあり、所有単位のcontrol blockを共有する。
-    if (!_impl)
+    if (!get())
         return {};
-    return {_owner, &_impl->use};
+    return {owner(), &get()->use};
 }
 
 VSL_NAMESPACE::impl::BufferRef

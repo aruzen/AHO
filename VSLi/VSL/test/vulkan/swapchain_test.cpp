@@ -98,7 +98,7 @@ namespace {
             EXPECT_FALSE(owner.expired());
         }
         EXPECT_FALSE(owner.expired());
-        image.data_.reset();
+        image.data_ = {};
         EXPECT_TRUE(owner.expired());
     }
 } // namespace

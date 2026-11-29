@@ -139,15 +139,28 @@ VSL_NAMESPACE::CommandBuffer VSL_NAMESPACE::CommandManager::make_exclusive_buffe
     return CommandBuffer(CommandPool{data_->command_pool}, static_cast<std::uint32_t>(size));
 }
 void VSL_NAMESPACE::CommandManager::wait_idle() {
-    const auto device = data_->device;
+    // 回収中のcallbackでreceiverが代入されても、入口のDeviceとringを操作する。
+    const auto data = data_;
+    const auto device = data->device;
+    // 待機中に加わる送信を完了扱いにしないよう、ringの送信済みWorkはnativeの待機前に所有する。
+    VSL_NAMESPACE::impl::SubmissionSnapshot works;
+    if (data->command_buffer) {
+        for (const auto& work : data->command_buffer->submissions)
+            works.add(work);
+    }
+    // ringの全Workの結果を保存してから預けたWorkを回収する。ringのWorkの保持は、worksの破棄で解放する。
+    const auto settle = [&](vk::Result idle) noexcept {
+        works.settle_device_idle(idle);
+        VSL_NAMESPACE::impl::collect_unresolved(*device, idle);
+    };
     try {
         device->device.waitIdle();
     } catch (const vk::DeviceLostError&) {
-        VSL_NAMESPACE::impl::collect_unresolved(*device, vk::Result::eErrorDeviceLost);
+        settle(vk::Result::eErrorDeviceLost);
         throw;
     }
-    // device全体の完了で、ringの破棄時に確認できなかった送信を確定して回収する。
-    VSL_NAMESPACE::impl::collect_unresolved(*device, vk::Result::eSuccess);
+    // device全体の完了で、ringの送信と、ringの破棄時に確認できなかった送信を確定する。
+    settle(vk::Result::eSuccess);
 }
 
 VSL_NAMESPACE::impl::CommandPoolImpl::~CommandPoolImpl() {

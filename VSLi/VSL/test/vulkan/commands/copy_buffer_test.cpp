@@ -97,6 +97,36 @@ namespace {
         EXPECT_EQ(bytes[3], std::byte{4});
     }
 
+    TEST_F(CopyBufferVulkanIntegrationTest, WaitIdleSettlesRingSubmissionsAndReleasesRetainedBuffers) {
+        auto manager = make_manager();
+        Native destination(device, 4);
+        auto mapping = destination.data();
+        mapping.write(std::array<std::byte, 4>{});
+        const auto destination_owners = destination.data_.use_count();
+        std::weak_ptr<vsl::impl::BufferImpl> source_weak;
+        vsl::Completion result;
+        {
+            auto phase = manager.start_phase<vsl::ComputePhase>();
+            {
+                Native source(device, 4);
+                source_weak = source.data_;
+                source.data().write(std::array<std::byte, 4>{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}});
+                phase << vsl::command::CopyBuffer(&source, &destination, 4, 0, 0, true);
+            }
+            result = phase.completion();
+            ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        }
+        ASSERT_FALSE(source_weak.expired());
+        manager.wait_idle();
+        // Completionを照会せず、保存済みの結果と回収した保持を確かめる。
+        EXPECT_TRUE(source_weak.expired());
+        EXPECT_EQ(destination.data_.use_count(), destination_owners);
+        EXPECT_EQ(result.data_->status, vsl::Completion::Status::COMPLETE);
+        const auto bytes = mapping.read(4);
+        EXPECT_EQ(bytes[0], std::byte{1});
+        EXPECT_EQ(bytes[3], std::byte{4});
+    }
+
     TEST_F(CopyBufferVulkanIntegrationTest, SubmissionOnAnotherSlotLeavesThePreviousResultAndRetention) {
         auto manager = make_manager().independent(2);
         Native first_source(device, 4), second_source(device, 4), destination(device, 8);

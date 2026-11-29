@@ -85,10 +85,15 @@ namespace {
     VSL_NAMESPACE::FrameBufferAccessor metadata_framebuffer(vk::Format format) {
         auto description = std::make_shared<VSL_NAMESPACE::RenderPassDescription>();
         description->add_color({.format = {static_cast<VSL_NAMESPACE::data_format::FormatTypes>(format), 4}});
-        auto pass = std::make_shared<VSL_NAMESPACE::impl::RenderPassImpl>();
-        pass->description = std::move(description);
+        // native資源を持たない記述だけのrender pass。headerと実体を一つの所有単位にまとめる。
+        struct DescriptionOnly {
+            explicit DescriptionOnly(std::shared_ptr<const VSL_NAMESPACE::RenderPassDescription> description) : pass(std::move(description)) {}
+            VSL_NAMESPACE::impl::ResourceHeader header;
+            VSL_NAMESPACE::impl::RenderPassImpl pass;
+        };
+        auto owner = std::make_shared<DescriptionOnly>(std::move(description));
         auto target = std::make_shared<VSL_NAMESPACE::impl::FrameBufferImpl>();
-        target->render_pass = std::move(pass);
+        target->render_pass = VSL_NAMESPACE::impl::RenderPassRef(owner->pass, std::shared_ptr<VSL_NAMESPACE::impl::ResourceHeader>(owner, &owner->header));
         target->swap_chain_framebuffers.emplace_back();
         target->extent = vk::Extent2D{1, 1};
         return {std::move(target)};

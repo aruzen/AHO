@@ -242,12 +242,14 @@ namespace VSL_NAMESPACE::impl {
         vk::PipelineShaderStageCreateInfo shader_stage_create_info;
     };
 
+    // render passの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
     struct RenderPassImpl {
-        std::shared_ptr<LogicalDeviceImpl> device;
+        explicit RenderPassImpl(std::shared_ptr<const RenderPassDescription> description) noexcept : description(std::move(description)) {}
+        RenderPassImpl(const RenderPassImpl&) = delete;
+        RenderPassImpl& operator=(const RenderPassImpl&) = delete;
+
         vk::RenderPass render_pass;
         std::shared_ptr<const RenderPassDescription> description;
-
-        ~RenderPassImpl();
     };
 
     struct PipelineImpl {
@@ -267,7 +269,7 @@ namespace VSL_NAMESPACE::impl {
         std::shared_ptr<SwapchainImpl> swapchain;
 
         std::vector<vk::Framebuffer> swap_chain_framebuffers;
-        std::shared_ptr<RenderPassImpl> render_pass;
+        RenderPassRef render_pass;
         std::vector<std::vector<ImageRef>> attachments;
         vk::Extent2D extent;
         std::uint32_t layers = 1;

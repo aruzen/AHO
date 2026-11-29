@@ -1,5 +1,7 @@
 #include <VSL/vulkan/render_pass.hpp>
 #include <VSL/vulkan/_pimpls.hpp>
+#include <VSL/lifetime/direct.hpp>
+#include <VSL/operation/render_pass_ops.hpp>
 #include <VSL/vulkan/swapchain.hpp>
 #include <VSL/vulkan/image.hpp>
 #include <VSL/vulkan/commands/image_readback.hpp>
@@ -132,67 +134,10 @@ namespace VSL_NAMESPACE {
         desc.validate();
         if (!device.data_)
             throw std::invalid_argument("RenderPass requires a device");
-        auto data = std::make_shared<impl::RenderPassImpl>();
-        data->device = device.data_;
-        data->description = std::make_shared<const RenderPassDescription>(std::move(desc));
-        std::vector<vk::AttachmentDescription> attachments;
-        for (const auto& a : data->description->attachments)
-            attachments.push_back({.format = static_cast<vk::Format>(a.format.type()),
-                                   .samples = static_cast<vk::SampleCountFlagBits>(a.samples),
-                                   .loadOp = static_cast<vk::AttachmentLoadOp>(a.load),
-                                   .storeOp = static_cast<vk::AttachmentStoreOp>(a.store),
-                                   .stencilLoadOp = static_cast<vk::AttachmentLoadOp>(a.stencil_load),
-                                   .stencilStoreOp = static_cast<vk::AttachmentStoreOp>(a.stencil_store),
-                                   .initialLayout = static_cast<vk::ImageLayout>(a.initial_layout),
-                                   .finalLayout = static_cast<vk::ImageLayout>(a.final_layout)});
-        struct References {
-            std::vector<vk::AttachmentReference> colors, inputs, resolves;
-            vk::AttachmentReference depth;
-        };
-        std::vector<References> refs(data->description->subpasses.size());
-        std::vector<vk::SubpassDescription> subpasses;
-        for (std::size_t i = 0; i < refs.size(); ++i) {
-            const auto& s = data->description->subpasses[i];
-            auto& r = refs[i];
-            auto convert = [](const auto& src, auto& dst) {
-                for (auto ref : src)
-                    dst.push_back(vk::AttachmentReference{.attachment = ref.attachment,
-                                                          .layout = static_cast<vk::ImageLayout>(ref.layout)});
-            };
-            convert(s.colors, r.colors);
-            convert(s.inputs, r.inputs);
-            convert(s.resolves, r.resolves);
-            if (s.depth_stencil)
-                r.depth = {.attachment = s.depth_stencil->attachment,
-                           .layout = static_cast<vk::ImageLayout>(s.depth_stencil->layout)};
-            subpasses.push_back({.pipelineBindPoint = vk::PipelineBindPoint::eGraphics,
-                                 .inputAttachmentCount = static_cast<std::uint32_t>(r.inputs.size()),
-                                 .pInputAttachments = r.inputs.data(),
-                                 .colorAttachmentCount = static_cast<std::uint32_t>(r.colors.size()),
-                                 .pColorAttachments = r.colors.data(),
-                                 .pResolveAttachments = r.resolves.empty() ? nullptr : r.resolves.data(),
-                                 .pDepthStencilAttachment = s.depth_stencil ? &r.depth : nullptr,
-                                 .preserveAttachmentCount = static_cast<std::uint32_t>(s.preserve.size()),
-                                 .pPreserveAttachments = s.preserve.data()});
-        }
-        std::vector<vk::SubpassDependency> dependencies;
-        for (const auto& d : data->description->dependencies)
-            dependencies.push_back(
-                {.srcSubpass = d.source,
-                 .dstSubpass = d.destination,
-                 .srcStageMask = vk::PipelineStageFlags(static_cast<std::uint32_t>(d.source_stage)),
-                 .dstStageMask = vk::PipelineStageFlags(static_cast<std::uint32_t>(d.destination_stage)),
-                 .srcAccessMask = vk::AccessFlags(static_cast<std::uint32_t>(d.source_access)),
-                 .dstAccessMask = vk::AccessFlags(static_cast<std::uint32_t>(d.destination_access)),
-                 .dependencyFlags = d.by_region ? vk::DependencyFlagBits::eByRegion : vk::DependencyFlags{}});
-        vk::RenderPassCreateInfo info{.attachmentCount = static_cast<std::uint32_t>(attachments.size()),
-                                      .pAttachments = attachments.data(),
-                                      .subpassCount = static_cast<std::uint32_t>(subpasses.size()),
-                                      .pSubpasses = subpasses.data(),
-                                      .dependencyCount = static_cast<std::uint32_t>(dependencies.size()),
-                                      .pDependencies = dependencies.data()};
-        data->render_pass = data->device->device.createRenderPass(info);
-        data_ = std::move(data);
+        auto description = std::make_shared<const RenderPassDescription>(std::move(desc));
+        // 親Deviceを持つheaderと実体1つを1回の確保で作る。初期化の失敗は同じrecipeで回収する。
+        auto placed = lifetime::make_direct<impl::RenderPassImpl, operation::RenderPassRecipe>(impl::ResourceHeader{device.data_}, std::move(description));
+        data_ = impl::RenderPassRef(*placed.value, std::move(placed.owner));
     }
     namespace {
         RenderPassDescription present_description(SwapchainAccessor swapchain, bool picking) {
@@ -219,7 +164,7 @@ namespace VSL_NAMESPACE {
     void IDPickingRenderPass::recreate_buffer(std::uint32_t width, std::uint32_t height) {
         for (auto& image : picking_buffer)
             image = Image<ImageType::COLOR_ATTACHMENT | ImageType::TRANSFER_SRC>(
-                LogicalDeviceAccessor{data_->device}, width, height, data_format::UNSIGNED_INT);
+                LogicalDeviceAccessor{data_.owner()->device}, width, height, data_format::UNSIGNED_INT);
     }
     std::uint32_t IDPickingRenderPass::read(CommandManager manager, FenceHolder in_flight, std::uint32_t x,
                                             std::uint32_t y) {
@@ -228,10 +173,10 @@ namespace VSL_NAMESPACE {
         const auto index = manager.data_->command_buffer->acquired_image_index.value_or(manager.get_current_buffer_idx());
         auto image = picking_buffer.at(index);
         (void)command::ImageReadback::Describe(image, ImageLayout::COLOR_ATTACHMENT_OPTIMAL, {x, y, 1, 1});
-        StagingBuffer<MemoryType::TRANSFER_DESTINATION> destination(LogicalDeviceAccessor{data_->device}, sizeof(std::uint32_t));
+        StagingBuffer<MemoryType::TRANSFER_DESTINATION> destination(LogicalDeviceAccessor{data_.owner()->device}, sizeof(std::uint32_t));
         auto buffer = manager.make_exclusive_buffer(1);
         auto native = buffer.data_->command_buffers.front();
-        auto device = data_->device->device;
+        auto device = data_.owner()->device->device;
         auto fence = device.createFenceUnique({});
         native.begin(vk::CommandBufferBeginInfo{});
         command::ImageReadback(&destination, image, ImageLayout::COLOR_ATTACHMENT_OPTIMAL, {x, y, 1, 1})
@@ -244,9 +189,5 @@ namespace VSL_NAMESPACE {
         std::uint32_t id;
         std::memcpy(&id, mapped.data, sizeof(id));
         return id;
-    }
-    impl::RenderPassImpl::~RenderPassImpl() {
-        if (device)
-            device->device.destroyRenderPass(render_pass);
     }
 } // namespace VSL_NAMESPACE

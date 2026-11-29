@@ -56,6 +56,18 @@ namespace {
         void invoke(VSL_NAMESPACE::CommandPool, VSL_NAMESPACE::CommandBuffer, VSL_NAMESPACE::CommandManager) override {}
     };
 
+    using Status = VSL_NAMESPACE::Completion::Status;
+    using Use = VSL_NAMESPACE::impl::SubmissionUse;
+
+    // native resetを呼ばずに記録を始める。RESET_COMMAND_BUFFERを持たないpoolで、取消時のreset失敗を再現する。
+    struct RecordingWithoutReset : VSL_NAMESPACE::ComputePhase {
+        explicit RecordingWithoutReset(VSL_NAMESPACE::CommandManager manager);
+        void begin_without_reset();
+    };
+
+    // 観測で使用完了の保持が外れた時点でcallbackを呼ぶ送信。
+    VSL_NAMESPACE::Completion submit_with_release(VSL_NAMESPACE::CommandManager manager, std::function<void()> on_release, std::optional<VSL_NAMESPACE::FenceHolder> fence);
+
     RecordCommand::RecordCommand(std::shared_ptr<int> calls) : calls(std::move(calls)) {}
 
     void RecordCommand::invoke(VSL_NAMESPACE::CommandPool, VSL_NAMESPACE::CommandBuffer, VSL_NAMESPACE::CommandManager) {
@@ -270,18 +282,6 @@ namespace {
 } // namespace
 
 namespace {
-    using Status = VSL_NAMESPACE::Completion::Status;
-    using Use = VSL_NAMESPACE::impl::SubmissionUse;
-
-    // native resetを呼ばずに記録を始める。RESET_COMMAND_BUFFERを持たないpoolで、取消時のreset失敗を再現する。
-    struct RecordingWithoutReset : VSL_NAMESPACE::ComputePhase {
-        explicit RecordingWithoutReset(VSL_NAMESPACE::CommandManager manager);
-        void begin_without_reset();
-    };
-
-    // 観測で使用完了の保持が外れた時点でcallbackを呼ぶ送信。
-    VSL_NAMESPACE::Completion submit_with_release(VSL_NAMESPACE::CommandManager manager, std::function<void()> on_release, std::optional<VSL_NAMESPACE::FenceHolder> fence);
-
     RecordingWithoutReset::RecordingWithoutReset(VSL_NAMESPACE::CommandManager manager)
         : ComputePhase(std::move(manager), std::nullopt, std::nullopt, std::nullopt, true) {}
 

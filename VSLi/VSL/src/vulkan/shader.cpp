@@ -18,7 +18,7 @@
 namespace {
     void validate_shader_code(std::span<const std::uint32_t> code);
     VSL_NAMESPACE::impl::ShaderRef make_shader_module(VSL_NAMESPACE::LogicalDeviceAccessor device,
-                                                                        std::vector<std::uint32_t> code, std::string name, VSL_NAMESPACE::ShaderType type);
+                                                      std::vector<std::uint32_t> code, std::string name, VSL_NAMESPACE::ShaderType type);
 
     void validate_shader_code(std::span<const std::uint32_t> code) {
         if (code.size() < 5 || code.front() != 0x07230203 || code.size() > std::numeric_limits<std::size_t>::max() / sizeof(std::uint32_t))
@@ -26,7 +26,7 @@ namespace {
     }
 
     VSL_NAMESPACE::impl::ShaderRef make_shader_module(VSL_NAMESPACE::LogicalDeviceAccessor device,
-                                                                        std::vector<std::uint32_t> code, std::string name, VSL_NAMESPACE::ShaderType type) {
+                                                      std::vector<std::uint32_t> code, std::string name, VSL_NAMESPACE::ShaderType type) {
         validate_shader_code(code);
         if (!device.data_)
             throw VSL_NAMESPACE::exceptions::RuntimeException("Shader", "A logical device is required");

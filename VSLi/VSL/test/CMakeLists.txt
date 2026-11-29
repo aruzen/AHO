@@ -44,6 +44,7 @@ if (VSL_TEST_SOURCES)
             VSL_TEST_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}/shaders")
     target_include_directories(vsl-test PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/../include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../src/private"
             "${CMAKE_CURRENT_SOURCE_DIR}"
             "${CMAKE_CURRENT_BINARY_DIR}"
             "$<TARGET_PROPERTY:VSL,INCLUDE_DIRECTORIES>"

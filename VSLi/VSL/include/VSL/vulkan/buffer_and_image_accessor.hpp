@@ -230,6 +230,7 @@ namespace VSL_NAMESPACE {
         using ImageRef = ResourceRef<ImageImpl>;
         using SamplerRef = ResourceRef<SamplerImpl>;
         using BindingLayoutRef = ResourceRef<ResourceBindingLayoutImpl>;
+        using ShaderRef = ResourceRef<ShaderImpl>;
 
         template<class T>
         ResourceRef<T>& ResourceRef<T>::operator=(ResourceRef&& other) noexcept {

@@ -1,3 +1,5 @@
+#include <VSL/lifetime/direct.hpp>
+#include <VSL/operation/shader_ops.hpp>
 #include <VSL/define.hpp>
 #include <VSL/vulkan/_pimpls.hpp>
 
@@ -15,7 +17,7 @@
 
 namespace {
     void validate_shader_code(std::span<const std::uint32_t> code);
-    std::shared_ptr<VSL_NAMESPACE::impl::ShaderImpl> make_shader_module(VSL_NAMESPACE::LogicalDeviceAccessor device,
+    VSL_NAMESPACE::impl::ShaderRef make_shader_module(VSL_NAMESPACE::LogicalDeviceAccessor device,
                                                                         std::vector<std::uint32_t> code, std::string name, VSL_NAMESPACE::ShaderType type);
 
     void validate_shader_code(std::span<const std::uint32_t> code) {
@@ -23,25 +25,20 @@ namespace {
             throw VSL_NAMESPACE::exceptions::RuntimeException("Shader", "Invalid SPIR-V header or word count");
     }
 
-    std::shared_ptr<VSL_NAMESPACE::impl::ShaderImpl> make_shader_module(VSL_NAMESPACE::LogicalDeviceAccessor device,
+    VSL_NAMESPACE::impl::ShaderRef make_shader_module(VSL_NAMESPACE::LogicalDeviceAccessor device,
                                                                         std::vector<std::uint32_t> code, std::string name, VSL_NAMESPACE::ShaderType type) {
         validate_shader_code(code);
         if (!device.data_)
             throw VSL_NAMESPACE::exceptions::RuntimeException("Shader", "A logical device is required");
         if (name.empty() || name.find('\0') != std::string::npos)
             throw VSL_NAMESPACE::exceptions::RuntimeException("Shader", "Shader entry point must be a nonempty name without null bytes");
-        auto shader = std::make_shared<VSL_NAMESPACE::impl::ShaderImpl>();
-        shader->device = device.data_;
-        shader->code = std::move(code);
-        vk::ShaderModuleCreateInfo create_info;
-        create_info.codeSize = shader->code.size() * sizeof(std::uint32_t);
-        create_info.pCode = shader->code.data();
-        shader->shader_module = shader->device->device.createShaderModule(create_info);
-        shader->name = std::move(name);
-        shader->shader_stage_create_info.pName = shader->name.c_str();
-        shader->shader_stage_create_info.module = shader->shader_module;
-        shader->shader_stage_create_info.stage = static_cast<vk::ShaderStageFlagBits>(type);
-        return shader;
+        if (!device.data_->device)
+            throw VSL_NAMESPACE::exceptions::RuntimeException("Shader", "A logical device is required");
+        VSL_NAMESPACE::impl::ShaderRequest request{std::move(code), std::move(name), static_cast<vk::ShaderStageFlagBits>(type)};
+        // 親Deviceを持つheaderと実体1つを1回の確保で作る。初期化の失敗は同じrecipeで回収する。
+        auto placed = VSL_NAMESPACE::lifetime::make_direct<VSL_NAMESPACE::impl::ShaderImpl, VSL_NAMESPACE::operation::ShaderRecipe>(
+            VSL_NAMESPACE::impl::ResourceHeader{device.data_}, std::move(request));
+        return VSL_NAMESPACE::impl::ShaderRef(*placed.value, std::move(placed.owner));
     }
 
     std::vector<std::uint32_t> read_shader_code(const std::filesystem::path& path) {
@@ -79,10 +76,6 @@ VSL_NAMESPACE::Shader<type>::Shader(VSL_NAMESPACE::LogicalDeviceAccessor device,
 template<VSL_NAMESPACE::ShaderType type>
 std::string VSL_NAMESPACE::Shader<type>::name() const {
     return data_->name;
-}
-
-VSL_NAMESPACE::impl::ShaderImpl::~ShaderImpl() {
-    device->device.destroyShaderModule(shader_module);
 }
 
 template struct VSL_NAMESPACE::Shader<VSL_NAMESPACE::ShaderType::ERROR_>;

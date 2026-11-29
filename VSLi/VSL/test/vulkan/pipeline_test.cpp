@@ -23,7 +23,7 @@ namespace {
     };
     TEST_F(PipelineSnapshotVulkanIntegrationTest, FrozenCopyBuildsAfterOriginalShadersAndLayoutAreReleased) {
         auto frozen = layout->copy().freeze();
-        std::weak_ptr<vsl::impl::ShaderImpl> weak_vertex = vertex->data_;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak_vertex = vertex->data_.owner();
         vertex.reset();
         fragment.reset();
         layout.reset();

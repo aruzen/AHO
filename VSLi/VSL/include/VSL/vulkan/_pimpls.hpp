@@ -192,7 +192,7 @@ namespace VSL_NAMESPACE::impl {
 
     struct CreateInfo {
         std::vector<vk::PipelineShaderStageCreateInfo> shader_stages;
-        std::vector<std::shared_ptr<ShaderImpl>> shaders;
+        std::vector<ShaderRef> shaders;
         std::vector<BindingLayoutRef> binding_layouts;
         vk::PipelineDynamicStateCreateInfo dynamic_state;
         vk::PipelineLayoutCreateInfo pipeline_layout;
@@ -220,14 +220,26 @@ namespace VSL_NAMESPACE::impl {
         ~PipelineLayoutImpl();
     };
 
+    // shader moduleの生成要求。検査済みのSPIR-V、entry point名、stageを持つ。
+    struct ShaderRequest {
+        std::vector<std::uint32_t> code;
+        std::string name;
+        vk::ShaderStageFlagBits stage = vk::ShaderStageFlagBits::eVertex;
+    };
+
+    // shader moduleの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
+    // stageの作成情報はnameを指すため、実体は構築した位置から移動しない。
     struct ShaderImpl {
+        explicit ShaderImpl(ShaderRequest request) noexcept : name(std::move(request.name)), code(std::move(request.code)) {
+            shader_stage_create_info.stage = request.stage;
+        }
+        ShaderImpl(const ShaderImpl&) = delete;
+        ShaderImpl& operator=(const ShaderImpl&) = delete;
+
         std::string name;
         std::vector<std::uint32_t> code;
-        std::shared_ptr<LogicalDeviceImpl> device;
         vk::ShaderModule shader_module;
         vk::PipelineShaderStageCreateInfo shader_stage_create_info;
-
-        ~ShaderImpl();
     };
 
     struct RenderPassImpl {
@@ -434,7 +446,7 @@ namespace VSL_NAMESPACE::impl {
     namespace pipeline_layout {
         struct ShaderGroupImpl {
             std::string name;
-            std::vector<std::shared_ptr<ShaderImpl>> shaders;
+            std::vector<ShaderRef> shaders;
         };
 
     } // namespace pipeline_layout

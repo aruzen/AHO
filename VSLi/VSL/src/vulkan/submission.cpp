@@ -304,7 +304,7 @@ namespace VSL_NAMESPACE::impl {
             return;
         }
         if (command_pool && command_buffer && command_pool->command_pool)
-            command_pool->device->device.freeCommandBuffers(command_pool->command_pool, 1, &command_buffer);
+            command_pool.owner()->device->device.freeCommandBuffers(command_pool->command_pool, 1, &command_buffer);
     }
 } // namespace VSL_NAMESPACE::impl
 

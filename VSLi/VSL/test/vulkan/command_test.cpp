@@ -275,4 +275,21 @@ namespace {
         }
         EXPECT_TRUE(weak.expired());
     }
+
+    TEST_F(CommandVulkanIntegrationTest, PlacedCommandPoolsRequireAnOwnerDeviceAndNativePool) {
+        auto pool = make_pool();
+        // 通常のpoolから得た参照はそのまま使え、command bufferを確保して記録できる。
+        const vsl::CommandPool placed(pool.data_);
+        vsl::CommandBuffer buffer(placed, 1);
+        auto native = buffer.data_->command_buffers.front();
+        native.begin(vk::CommandBufferBeginInfo{});
+        native.end();
+        // 実体とhandleが有効でも、ownerがなければDeviceを解決できないため拒否する。
+        EXPECT_THROW((vsl::CommandPool(vsl::impl::CommandPoolRef(*pool.data_, {}))), std::invalid_argument);
+        EXPECT_THROW((vsl::CommandPool(vsl::impl::CommandPoolRef(*pool.data_, std::make_shared<vsl::impl::ResourceHeader>()))), std::invalid_argument);
+        EXPECT_THROW((vsl::CommandPool(vsl::impl::CommandPoolRef{})), std::invalid_argument);
+        // native poolを持たない実体も、確保に使えないため拒否する。
+        vsl::impl::CommandPoolImpl empty;
+        EXPECT_THROW((vsl::CommandPool(vsl::impl::CommandPoolRef(empty, pool.data_.owner()))), std::invalid_argument);
+    }
 } // namespace

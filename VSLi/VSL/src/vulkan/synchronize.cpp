@@ -1,3 +1,5 @@
+#include <VSL/lifetime/direct.hpp>
+#include <VSL/operation/sync_ops.hpp>
 #include <VSL/vulkan/synchronize.hpp>
 #include <VSL/vulkan/_pimpls.hpp>
 #include "submission.hpp"
@@ -6,10 +8,10 @@
 namespace VSL_NAMESPACE {
     namespace {
         template<class Map, class T>
-        void erase_handle(Map& map, const std::shared_ptr<T>& target) {
+        void erase_handle(Map& map, const T& target) {
             std::erase_if(map, [&](const auto& entry) { return entry.second == target; });
         }
-        void require_fence(const std::shared_ptr<impl::FenceImpl>& data) {
+        void require_fence(const impl::FenceRef& data) {
             if (!data || data->fences.empty())
                 throw std::logic_error("Fence has been destroyed");
         }
@@ -18,14 +20,6 @@ namespace VSL_NAMESPACE {
                 works.track(fence, i);
         }
     } // namespace
-    impl::SemaphoreImpl::~SemaphoreImpl() {
-        for (auto handle : semaphores)
-            device->device.destroySemaphore(handle);
-    }
-    impl::FenceImpl::~FenceImpl() {
-        for (auto handle : fences)
-            device->device.destroyFence(handle);
-    }
     impl::SynchroManagerImpl::~SynchroManagerImpl() = default;
 
     std::size_t SemaphoreHolder::size() const {
@@ -38,7 +32,7 @@ namespace VSL_NAMESPACE {
         if (auto manager = data->manager.lock())
             erase_handle(manager->semaphores, data);
         for (auto handle : data->semaphores)
-            data->device->device.destroySemaphore(handle);
+            data.owner()->device->device.destroySemaphore(handle);
         data->semaphores.clear();
     }
     // 各操作は入口でfenceと追跡中の送信の所有を確保する。観測で確定した保持は操作の後で解放するため、
@@ -46,7 +40,7 @@ namespace VSL_NAMESPACE {
     bool FenceHolder::wait(std::uint64_t timeout) {
         const auto data = data_;
         require_fence(data);
-        if (data->device->device.waitForFences(data->fences, true, timeout) != vk::Result::eSuccess)
+        if (data.owner()->device->device.waitForFences(data->fences, true, timeout) != vk::Result::eSuccess)
             return false;
         // signalされたfenceで追跡している送信の結果を保存する。
         impl::SubmissionSnapshot works;
@@ -57,7 +51,7 @@ namespace VSL_NAMESPACE {
     bool FenceHolder::wait(std::uint32_t index, std::uint64_t timeout) {
         const auto data = data_;
         require_fence(data);
-        if (data->device->device.waitForFences(data->fences.at(index), true, timeout) != vk::Result::eSuccess)
+        if (data.owner()->device->device.waitForFences(data->fences.at(index), true, timeout) != vk::Result::eSuccess)
             return false;
         impl::SubmissionSnapshot works;
         works.track(*data, index);
@@ -72,7 +66,7 @@ namespace VSL_NAMESPACE {
         track_all(works, *data);
         works.observe();
         works.require_unused("Fence is still used by a submission");
-        data->device->device.resetFences(data->fences);
+        data.owner()->device->device.resetFences(data->fences);
     }
     void FenceHolder::reset(std::uint32_t index) {
         const auto data = data_;
@@ -83,7 +77,7 @@ namespace VSL_NAMESPACE {
         works.track(*data, index);
         works.observe();
         works.require_unused("Fence slot is still used by a submission");
-        data->device->device.resetFences(fence);
+        data.owner()->device->device.resetFences(fence);
     }
     void FenceHolder::destroy() {
         const auto data = data_;
@@ -97,7 +91,7 @@ namespace VSL_NAMESPACE {
         if (auto manager = data->manager.lock())
             erase_handle(manager->fences, data);
         for (auto handle : data->fences)
-            data->device->device.destroyFence(handle);
+            data.owner()->device->device.destroyFence(handle);
         data->fences.clear();
         data->submissions.clear();
     }
@@ -111,9 +105,10 @@ namespace VSL_NAMESPACE {
     SemaphoreHolder SynchroManager::create_semaphore(std::string name, std::size_t amount) {
         if (!amount)
             throw std::invalid_argument("Semaphore count must be positive");
-        auto data = std::make_shared<impl::SemaphoreImpl>();
+        // 親Deviceを持つheaderと実体1つを1回の確保で作る。native semaphoreはこの後で作る。
+        auto placed = lifetime::make_direct<impl::SemaphoreImpl, operation::SemaphoreRecipe>(impl::ResourceHeader{data_->device});
+        impl::SemaphoreRef data(*placed.value, std::move(placed.owner));
         data->manager = data_;
-        data->device = data_->device;
         for (std::size_t i = 0; i < amount; ++i)
             data->semaphores.push_back(data_->device->device.createSemaphore({}));
         data_->semaphores[std::move(name)] = data;
@@ -125,9 +120,10 @@ namespace VSL_NAMESPACE {
     FenceHolder SynchroManager::create_fence(std::string name, std::size_t amount, bool signal) {
         if (!amount)
             throw std::invalid_argument("Fence count must be positive");
-        auto data = std::make_shared<impl::FenceImpl>();
+        // 親Deviceを持つheaderと実体1つを1回の確保で作る。native fenceはこの後で作る。
+        auto placed = lifetime::make_direct<impl::FenceImpl, operation::FenceRecipe>(impl::ResourceHeader{data_->device});
+        impl::FenceRef data(*placed.value, std::move(placed.owner));
         data->manager = data_;
-        data->device = data_->device;
         vk::FenceCreateInfo info{};
         if (signal)
             info.flags = vk::FenceCreateFlagBits::eSignaled;

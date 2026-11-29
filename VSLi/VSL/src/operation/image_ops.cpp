@@ -3,6 +3,32 @@
 #include "../vulkan/image_format.hpp"
 
 namespace VSL_NAMESPACE::operation {
+    void ImageRecipe::Initialize(impl::ImageImpl& value, impl::LogicalDeviceImpl& device) {
+        allocate_image(value, device, value.usage, value.layout, value.properties);
+        create_image_view(device.device, value);
+    }
+
+    void ImageRecipe::Finalize(impl::ImageImpl& value, impl::LogicalDeviceImpl& device) noexcept {
+        destroy_image(device.device, value);
+    }
+
+    void SwapchainImageRecipe::Initialize(impl::ImageImpl& value, impl::LogicalDeviceImpl& device) {
+        create_image_view(device.device, value);
+    }
+
+    void SwapchainImageRecipe::Finalize(impl::ImageImpl& value, impl::LogicalDeviceImpl& device) noexcept {
+        // memoryを持たない実体ではnative Imageを破棄せず、viewだけを破棄する。
+        destroy_image(device.device, value);
+    }
+
+    void SamplerRecipe::Initialize(impl::SamplerImpl& value, impl::LogicalDeviceImpl& device) {
+        create_sampler(value, device, value.sampling, value.edge);
+    }
+
+    void SamplerRecipe::Finalize(impl::SamplerImpl& value, impl::LogicalDeviceImpl& device) noexcept {
+        destroy_sampler(device.device, value);
+    }
+
     void allocate_image(impl::ImageImpl& target, impl::LogicalDeviceImpl& device, ImageType type,
                         ImageLayout layout, MemoryProperty mem_property) {
         vk::ImageCreateInfo image_info;

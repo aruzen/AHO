@@ -3,6 +3,7 @@
 #include "buffer_and_image_accessor.hpp"
 #include "command.hpp"
 #include "resource_use.hpp"
+#include "sampler.hpp"
 
 #include <compare>
 
@@ -255,7 +256,7 @@ namespace VSL_NAMESPACE::impl {
 
         std::vector<vk::Framebuffer> swap_chain_framebuffers;
         std::shared_ptr<RenderPassImpl> render_pass;
-        std::vector<std::vector<std::shared_ptr<ImageImpl>>> attachments;
+        std::vector<std::vector<ImageRef>> attachments;
         vk::Extent2D extent;
         std::uint32_t layers = 1;
 
@@ -369,8 +370,37 @@ namespace VSL_NAMESPACE::impl {
         ~GraphicResourceImpl();
     };
 
+    // 通常Imageの生成要求。単独配置とarenaのslotが同じ値から実体を構築する。
+    struct ImageRequest {
+        ImageType usage = ImageType::NONE;
+        MemoryProperty properties = MemoryProperty::NONE;
+        ImageLayout layout = ImageLayout::UNDEFINED;
+        std::uint32_t width = 0, height = 0, count = 1;
+        vk::Format format = vk::Format::eUndefined;
+        SampleCount samples = SampleCount::ONE;
+    };
+
+    // swapchainから借用するImage。native Imageは親Swapchainが所有し、実体はviewだけを作る。
+    struct SwapchainImageRequest {
+        vk::Image image;
+        std::shared_ptr<SwapchainImpl> swapchain;
+        ImageType usage = ImageType::NONE;
+        std::uint32_t width = 0, height = 0;
+        vk::Format format = vk::Format::eUndefined;
+    };
+
+    // Imageの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
+    // swapchain由来の実体はnative Imageを借用するため、借用元のSwapchainを保持する。
     struct ImageImpl {
-        std::shared_ptr<LogicalDeviceImpl> device;
+        explicit ImageImpl(const ImageRequest& request) noexcept
+            : usage(request.usage), samples(request.samples), width(request.width), height(request.height), count(request.count),
+              format(request.format), properties(request.properties), layout(request.layout) {}
+        explicit ImageImpl(SwapchainImageRequest request) noexcept
+            : image(request.image), swapchain(std::move(request.swapchain)), usage(request.usage), width(request.width), height(request.height), count(1),
+              format(request.format) {}
+        ImageImpl(const ImageImpl&) = delete;
+        ImageImpl& operator=(const ImageImpl&) = delete;
+
         vk::Image image;
         std::shared_ptr<SwapchainImpl> swapchain;
         ImageType usage = ImageType::NONE;
@@ -379,15 +409,25 @@ namespace VSL_NAMESPACE::impl {
         vk::DeviceMemory memory;
         std::uint32_t width, height, count;
         vk::Format format;
-
-        ~ImageImpl();
+        // 初期化で使う要求値。swapchain由来の実体では使わない。
+        MemoryProperty properties = MemoryProperty::NONE;
+        ImageLayout layout = ImageLayout::UNDEFINED;
     };
 
-    struct SamplerImpl {
-        std::shared_ptr<LogicalDeviceImpl> device;
-        vk::Sampler sampler;
+    struct SamplerRequest {
+        SamplingMode sampling = SamplingMode::LINEAR;
+        EdgeMode edge = EdgeMode::CLAMP_TO_BORDER;
+    };
 
-        ~SamplerImpl();
+    // Samplerの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
+    struct SamplerImpl {
+        explicit SamplerImpl(const SamplerRequest& request) noexcept : sampling(request.sampling), edge(request.edge) {}
+        SamplerImpl(const SamplerImpl&) = delete;
+        SamplerImpl& operator=(const SamplerImpl&) = delete;
+
+        vk::Sampler sampler;
+        SamplingMode sampling;
+        EdgeMode edge;
     };
 
     namespace pipeline_layout {

@@ -16,8 +16,8 @@ namespace {
         const VSL_NAMESPACE::ImageAccessor& image, const VSL_NAMESPACE::impl::BufferRef& source,
         VSL_NAMESPACE::ImageLayout layout, VSL_NAMESPACE::ImageRegion region, std::size_t offset) {
         const auto& destination = image.data_;
-        if (!source || !source->buffer || !destination || !destination->image || !destination->device ||
-            source.owner()->device != destination->device)
+        if (!source || !source->buffer || !destination || !destination->image || !destination.owner()->device ||
+            source.owner()->device != destination.owner()->device)
             throw std::invalid_argument("Image upload requires valid resources on the same device");
         if (!VSL_NAMESPACE::contain(source->usage, VSL_NAMESPACE::MemoryType::TRANSFER_SOURCE) ||
             !VSL_NAMESPACE::contain(destination->usage, VSL_NAMESPACE::ImageType::TRANSFER_DST))
@@ -54,7 +54,7 @@ namespace {
 
     void validate_commands(const VSL_NAMESPACE::ImageAccessor& image, const VSL_NAMESPACE::CommandBuffer& commands,
                            const VSL_NAMESPACE::CommandManager& manager) {
-        const auto& device = image.data_->device;
+        const auto& device = image.data_.owner()->device;
         if (!commands.data_ || !commands.data_->command_pool || !manager.data_ ||
             commands.data_->command_pool->device != device || manager.data_->device != device)
             throw std::invalid_argument("Image upload requires commands on the same device");
@@ -63,7 +63,7 @@ namespace {
     void record_upload(const VSL_NAMESPACE::ImageAccessor& image, const VSL_NAMESPACE::impl::BufferRef& source,
                        VSL_NAMESPACE::ImageLayout layout, const VSL_NAMESPACE::command::ImageCopyInfo& info,
                        std::size_t offset, VSL_NAMESPACE::CommandBuffer buffer) {
-        buffer.retain(image.data_);
+        buffer.retain(image.data_.owner());
         buffer.retain(source.owner());
         vk::BufferImageCopy region;
         region.bufferOffset = offset;

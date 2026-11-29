@@ -22,7 +22,8 @@ namespace VSL_NAMESPACE {
     };
 
     struct SamplerAccessor {
-        std::shared_ptr<impl::SamplerImpl> data_;
+        // 解決済みの実体と所有単位。親Deviceはowner()->deviceから得る。
+        impl::SamplerRef data_;
     };
 
     struct Sampler : public SamplerAccessor {

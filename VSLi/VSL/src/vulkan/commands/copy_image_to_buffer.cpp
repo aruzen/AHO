@@ -28,7 +28,7 @@ VSL_NAMESPACE::command::CopyImageToBuffer::CopyImageToBuffer(impl::BufferRef buf
       _destination(std::move(buffer)), _destination_offset(offset), _destination_size(size) {}
 
 VSL_NAMESPACE::command::ImageCopyInfo VSL_NAMESPACE::command::CopyImageToBuffer::Describe(ImageAccessor image, ImageRegion region) {
-    if (!image.data_ || !image.data_->image || !image.data_->device)
+    if (!image.data_ || !image.data_->image || !image.data_.owner()->device)
         throw std::invalid_argument("Image copy requires a valid image");
     const auto& source = *image.data_;
     if (!contain(source.usage, ImageType::TRANSFER_SRC) || source.samples != SampleCount::ONE ||
@@ -57,7 +57,7 @@ VSL_NAMESPACE::command::ImageCopyInfo VSL_NAMESPACE::command::CopyImageToBuffer:
 VSL_NAMESPACE::command::ImageCopyInfo VSL_NAMESPACE::command::CopyImageToBuffer::description() const {
     const auto info = Describe(image, region);
     const auto& destination = _destination;
-    if (!destination || !destination->buffer || destination.owner()->device != image.data_->device)
+    if (!destination || !destination->buffer || destination.owner()->device != image.data_.owner()->device)
         throw std::invalid_argument("Image copy requires a destination on the same device");
     if (!contain(destination->usage, MemoryType::TRANSFER_DESTINATION))
         throw std::invalid_argument("Image copy requires TransferDestination buffer usage");
@@ -77,10 +77,10 @@ void VSL_NAMESPACE::command::CopyImageToBuffer::invoke(CommandPool pool, Command
     const auto info = description();
     const auto& destination = _destination;
     if (!buffer.data_ || !buffer.data_->command_pool || !manager.data_ ||
-        manager.data_->device != image.data_->device ||
-        buffer.data_->command_pool->device != image.data_->device)
+        manager.data_->device != image.data_.owner()->device ||
+        buffer.data_->command_pool->device != image.data_.owner()->device)
         throw std::invalid_argument("Image copy requires a command buffer on the same device");
-    buffer.retain(image.data_);
+    buffer.retain(image.data_.owner());
     buffer.retain(destination.owner());
     const auto& area = info.region;
     vk::BufferImageCopy copy{

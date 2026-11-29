@@ -414,13 +414,13 @@ namespace {
         BindingLayout layout(device, {{0, Type::STORAGE_IMAGE, vsl::ShaderFlag::COMPUTE, 1},
                                       {1, Type::COMBINED_IMAGE_SAMPLER, vsl::ShaderFlag::COMPUTE, 1}});
         auto [pool, allocated] = manager.make(std::vector{layout});
-        std::weak_ptr<vsl::impl::ImageImpl> weak_image;
-        std::weak_ptr<vsl::impl::SamplerImpl> weak_sampler;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak_image;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak_sampler;
         {
             vsl::Image<vsl::ImageType::STORAGE | vsl::ImageType::SAMPLED> image(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
             vsl::Sampler sampler(device, vsl::SamplingMode::NEAREST, vsl::EdgeMode::CLAMP_TO_EDGE);
-            weak_image = image.data_;
-            weak_sampler = sampler.data_;
+            weak_image = image.data_.owner();
+            weak_sampler = sampler.data_.owner();
             allocated.front().update(image, 0);
             allocated.front().update(image, sampler, 1);
         }

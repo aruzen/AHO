@@ -21,11 +21,11 @@ namespace VSL_NAMESPACE {
             if (images.size() != desc.attachments.size())
                 throw std::invalid_argument("Framebuffer attachment count mismatch");
             std::vector<vk::ImageView> views;
-            std::vector<std::shared_ptr<impl::ImageImpl>> retained;
+            std::vector<impl::ImageRef> retained;
             for (std::size_t i = 0; i < images.size(); ++i) {
                 const auto& image = images[i].data_;
                 const auto& a = desc.attachments[i];
-                if (!image || !image->view || image->device != target.device ||
+                if (!image || !image->view || image.owner()->device != target.device ||
                     image->format != static_cast<vk::Format>(a.format.type()) || image->samples != a.samples ||
                     image->width < target.extent.width || image->height < target.extent.height ||
                     image->count < target.layers)

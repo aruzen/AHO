@@ -229,12 +229,12 @@ namespace {
         using External = t::ResourceAllocationSchema<Textures, t::ExternalAllocation<1, 2>>;
         auto manager = make_manager().independent(3);
         CountingManager descriptors(device);
-        std::weak_ptr<vsl::impl::ImageImpl> owner;
+        std::weak_ptr<vsl::impl::ResourceHeader> owner;
         auto bundle = [&] {
             vsl::Image<vsl::ImageType::SAMPLED> first(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
             vsl::Image<vsl::ImageType::SAMPLED> second(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
             vsl::Sampler sampler(device, vsl::SamplingMode::NEAREST, vsl::EdgeMode::CLAMP_TO_EDGE);
-            owner = second.data_;
+            owner = second.data_.owner();
             return t::TypedResourceBundle<External>(manager, descriptors,
                                                     t::external_resource<1, 2>(std::array{t::TypedTexture(first, sampler), t::TypedTexture(second, sampler)}));
         }();

@@ -40,17 +40,17 @@ namespace VSL_NAMESPACE::typed::detail {
                 vk::DescriptorImageInfo info{};
                 if (point.binding_type != SAMPLER) {
                     const auto usage = point.binding_type == STORAGE_IMAGE ? ImageType::STORAGE : ImageType::SAMPLED;
-                    if (!value.image || value.image->device != device || !contain(value.image->usage, usage))
+                    if (!value.image || value.image.owner()->device != device || !contain(value.image->usage, usage))
                         throw std::invalid_argument("Typed descriptor image device/usage mismatch");
                     info.imageView = value.image->view;
                     info.imageLayout = point.binding_type == STORAGE_IMAGE ? vk::ImageLayout::eGeneral : vk::ImageLayout::eShaderReadOnlyOptimal;
-                    owners.push_back(value.image);
+                    owners.push_back(value.image.owner());
                 }
                 if (point.binding_type == SAMPLER || point.binding_type == COMBINED_IMAGE_SAMPLER) {
-                    if (!value.sampler || value.sampler->device != device)
+                    if (!value.sampler || value.sampler.owner()->device != device)
                         throw std::invalid_argument("Typed descriptor sampler device mismatch");
                     info.sampler = value.sampler->sampler;
-                    owners.push_back(value.sampler);
+                    owners.push_back(value.sampler.owner());
                 }
                 images.push_back(info);
             }

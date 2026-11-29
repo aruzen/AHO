@@ -191,38 +191,51 @@ namespace VSL_NAMESPACE {
     struct ImageAccessor;
 
     namespace impl {
-        // 解決済みのBuffer実体と、それを含む所有単位(header)への強い参照の組。
-        // 実体はheaderと同じ確保の中にあり、ownerが生存する間だけ有効。演算は実体を直接使い、
-        // 親Deviceはowner()->deviceから得る。移動元は実体とownerの両方が空になる。
-        class BufferRef {
-            BufferImpl* _impl = nullptr;
+        // 解決済みの実体と、それを含む所有単位(header)への強い参照の組。Buffer・Image・Samplerで共通。
+        // 実体はheaderと同じ確保の中(単独配置)か同じarenaの中にあり、ownerが生存する間だけ有効。
+        // 演算は実体を直接使い、親Deviceはowner()->deviceから得る。移動元は実体とownerの両方が空になる。
+        template<class T>
+        class ResourceRef {
+            T* _impl = nullptr;
             std::shared_ptr<ResourceHeader> _owner;
 
         public:
-            BufferRef() = default;
-            BufferRef(BufferImpl& impl, std::shared_ptr<ResourceHeader> owner) noexcept : _impl(&impl), _owner(std::move(owner)) {}
-            BufferRef(const BufferRef&) = default;
-            BufferRef& operator=(const BufferRef&) = default;
-            BufferRef(BufferRef&& other) noexcept : _impl(std::exchange(other._impl, nullptr)), _owner(std::move(other._owner)) {}
-            BufferRef& operator=(BufferRef&& other) noexcept {
-                _impl = std::exchange(other._impl, nullptr);
-                _owner = std::move(other._owner);
-                return *this;
-            }
-            ~BufferRef() = default;
+            ResourceRef() = default;
+            ResourceRef(T& impl, std::shared_ptr<ResourceHeader> owner) noexcept : _impl(&impl), _owner(std::move(owner)) {}
+            ResourceRef(const ResourceRef&) = default;
+            ResourceRef& operator=(const ResourceRef&) = default;
+            ResourceRef(ResourceRef&& other) noexcept : _impl(std::exchange(other._impl, nullptr)), _owner(std::move(other._owner)) {}
+            ResourceRef& operator=(ResourceRef&& other) noexcept;
+            ~ResourceRef() = default;
 
-            BufferImpl* get() const noexcept { return _impl; }
-            BufferImpl* operator->() const noexcept { return _impl; }
-            BufferImpl& operator*() const noexcept { return *_impl; }
+            T* get() const noexcept { return _impl; }
+            T* operator->() const noexcept { return _impl; }
+            T& operator*() const noexcept { return *_impl; }
             // 所有単位の延命・GPU完了までの保持に使う。
             // rvalueからは参照ではなく所有値を返す。
             const std::shared_ptr<ResourceHeader>& owner() const& noexcept { return _owner; }
             std::shared_ptr<ResourceHeader> owner() const&& noexcept { return _owner; }
+            explicit operator bool() const noexcept { return _impl != nullptr; }
+            bool operator==(const ResourceRef& other) const noexcept { return _impl == other._impl; }
+        };
+
+        // Bufferの参照。物理世代の使用状態を併せて返す。
+        class BufferRef : public ResourceRef<BufferImpl> {
+        public:
+            using ResourceRef<BufferImpl>::ResourceRef;
             // 物理世代の使用状態。所有単位のcontrol blockを共有するaliasing参照で、別の確保を行わない。空の参照では空。
             std::shared_ptr<ResourceUseState> use_state() const;
-            explicit operator bool() const noexcept { return _impl != nullptr; }
-            bool operator==(const BufferRef& other) const noexcept { return _impl == other._impl; }
         };
+
+        using ImageRef = ResourceRef<ImageImpl>;
+        using SamplerRef = ResourceRef<SamplerImpl>;
+
+        template<class T>
+        ResourceRef<T>& ResourceRef<T>::operator=(ResourceRef&& other) noexcept {
+            _impl = std::exchange(other._impl, nullptr);
+            _owner = std::move(other._owner);
+            return *this;
+        }
     } // namespace impl
 
     struct BufferAccessor {
@@ -337,7 +350,8 @@ namespace VSL_NAMESPACE {
     };
 
     struct ImageAccessor {
-        std::shared_ptr<impl::ImageImpl> data_;
+        // 解決済みの実体と所有単位。親Deviceはowner()->deviceから得る。
+        impl::ImageRef data_;
         data_format::Format get_format() const;
         ImageType get_usage() const;
         LogicalDeviceAccessor get_device() const;
@@ -346,17 +360,17 @@ namespace VSL_NAMESPACE {
 
         size_t size();
 
-        static std::shared_ptr<impl::ImageImpl> MakeImage(VSL_NAMESPACE::ImageType type,
-                                                          VSL_NAMESPACE::MemoryProperty prop,
-                                                          VSL_NAMESPACE::ImageLayout layout,
-                                                          VSL_NAMESPACE::LogicalDeviceAccessor device,
-                                                          std::uint32_t width,
-                                                          std::uint32_t height,
-                                                          data_format::Format format,
-                                                          std::uint32_t count, SampleCount samples = SampleCount::ONE);
+        static impl::ImageRef MakeImage(VSL_NAMESPACE::ImageType type,
+                                        VSL_NAMESPACE::MemoryProperty prop,
+                                        VSL_NAMESPACE::ImageLayout layout,
+                                        VSL_NAMESPACE::LogicalDeviceAccessor device,
+                                        std::uint32_t width,
+                                        std::uint32_t height,
+                                        data_format::Format format,
+                                        std::uint32_t count, SampleCount samples = SampleCount::ONE);
 
         static void TransformLayout(CommandManager manager,
-                                    std::shared_ptr<impl::ImageImpl> data,
+                                    impl::ImageRef data,
                                     VSL_NAMESPACE::ImageLayout old_layout,
                                     VSL_NAMESPACE::ImageLayout new_layouts);
     };

@@ -138,13 +138,13 @@ namespace {
         vsl::Image<vsl::ImageType::COLOR_ATTACHMENT> invalid(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
         vsl::Sampler sampler(device, vsl::SamplingMode::NEAREST, vsl::EdgeMode::CLAMP_TO_EDGE);
         EXPECT_THROW(set.write<2>(std::array{t::TypedTexture(invalid, sampler), t::TypedTexture(invalid, sampler)}), std::invalid_argument);
-        std::weak_ptr<vsl::impl::ImageImpl> weak_image;
-        std::weak_ptr<vsl::impl::SamplerImpl> weak_sampler;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak_image;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak_sampler;
         {
             vsl::Image<vsl::ImageType::SAMPLED> image(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
             vsl::Sampler local(device, vsl::SamplingMode::NEAREST, vsl::EdgeMode::CLAMP_TO_EDGE);
-            weak_image = image.data_;
-            weak_sampler = local.data_;
+            weak_image = image.data_.owner();
+            weak_sampler = local.data_.owner();
             set.write<2>(std::array{t::TypedTexture(image, sampler), t::TypedTexture(image, local)});
         }
         EXPECT_FALSE(weak_image.expired());

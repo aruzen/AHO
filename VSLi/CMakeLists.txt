@@ -51,6 +51,8 @@ add_library(VSL STATIC
         VSL/src/vulkan/buffer.cpp
         VSL/src/operation/buffer_ops.cpp
         VSL/src/private/VSL/operation/buffer_ops.hpp
+        VSL/src/operation/image_ops.cpp
+        VSL/src/private/VSL/operation/image_ops.hpp
         VSL/src/vulkan/swapchain.cpp
         VSL/src/vulkan/commands/copy_image_to_buffer.cpp
         VSL/src/vulkan/commands/render_pass_end.cpp

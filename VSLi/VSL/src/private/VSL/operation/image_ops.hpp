@@ -1,0 +1,23 @@
+#pragma once
+#include <VSL/vulkan/_pimpls.hpp>
+#include <VSL/vulkan/sampler.hpp>
+
+// 公開facadeと寿命管理から独立したImage・Samplerのnative操作。
+// 親ownerはたどらず、引数で渡したDeviceを使う。引数の検査・親の設定・資源保持は呼び出し側で行う。
+namespace VSL_NAMESPACE::operation {
+    // targetのformat・extent・count・samplesから2D(配列)のnative Imageを作り、memoryを確保して結合する。
+    // memory typeの選択はimpl::helper::find_memory_typeに従う。bindが終わるまでnative ImageはRAIIで保持し、
+    // 確保・結合の失敗時にも作成済みのImageを解放する。確保済みmemoryはtargetに残し、所有側の破棄で回収する。
+    void allocate_image(impl::ImageImpl& target, impl::LogicalDeviceImpl& device, ImageType type,
+                        ImageLayout layout, MemoryProperty mem_property);
+    // target.imageに対し、formatとcountに応じた2Dまたは2D配列のview(identity swizzle、mip 1)を作る。
+    // aspectはformatから決める。target.imageは所有・借用のどちらでもよい。
+    void create_image_view(vk::Device device, impl::ImageImpl& target);
+    // view→Image→memoryの順に破棄してhandleを空にする。
+    // memoryを持たないImage(swapchainからの借用)ではnative Imageを破棄しない。
+    void destroy_image(vk::Device device, impl::ImageImpl& target) noexcept;
+
+    // sampling・edgeからSamplerを作る。NEAREST以外では異方性フィルタを有効にする。
+    void create_sampler(impl::SamplerImpl& target, impl::LogicalDeviceImpl& device, SamplingMode sampling, EdgeMode edge);
+    void destroy_sampler(vk::Device device, impl::SamplerImpl& target) noexcept;
+} // namespace VSL_NAMESPACE::operation

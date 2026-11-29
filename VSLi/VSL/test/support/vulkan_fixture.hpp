@@ -18,7 +18,7 @@ namespace vsl_test {
 
     // GLFW/surfaceを必要としないGPU環境。小さいfeature集合で初期化し、公開APIを検証する。
     class VulkanIntegrationTest : public testing::Test {
-        std::vector<std::shared_ptr<vsl::impl::CommandPoolImpl>> _command_pools;
+        std::vector<vsl::impl::CommandPoolRef> _command_pools;
         VkDebugUtilsMessengerEXT _validation_messenger = VK_NULL_HANDLE;
         std::vector<std::string> _validation_errors;
         std::mutex _validation_mutex;

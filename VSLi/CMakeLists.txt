@@ -64,6 +64,8 @@ add_library(VSL STATIC
         VSL/src/operation/shader_ops.cpp
         VSL/src/operation/render_pass_ops.cpp
         VSL/src/operation/pipeline_ops.cpp
+        VSL/src/operation/sync_ops.cpp
+        VSL/src/private/VSL/operation/sync_ops.hpp
         VSL/src/private/VSL/operation/pipeline_ops.hpp
         VSL/src/private/VSL/operation/render_pass_ops.hpp
         VSL/src/private/VSL/operation/shader_ops.hpp

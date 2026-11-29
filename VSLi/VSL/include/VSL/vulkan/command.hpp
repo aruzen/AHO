@@ -15,9 +15,10 @@ namespace VSL_NAMESPACE {
     struct CommandPool {
         CommandPool(VSL_NAMESPACE::LogicalDeviceAccessor device);
 
-        CommandPool(std::shared_ptr<VSL_NAMESPACE::impl::CommandPoolImpl> data);
+        CommandPool(VSL_NAMESPACE::impl::CommandPoolRef data);
 
-        std::shared_ptr<VSL_NAMESPACE::impl::CommandPoolImpl> data_;
+        // 解決済みの実体と所有単位。親Deviceはowner()->deviceから得る。
+        VSL_NAMESPACE::impl::CommandPoolRef data_;
     };
 
     struct CommandBuffer {

@@ -23,7 +23,7 @@ namespace VSL_NAMESPACE::command {
         validate();
         const auto& device = _source.owner()->device;
         if (!buffer.data_ || !buffer.data_->command_pool || !manager.data_ ||
-            buffer.data_->command_pool->device != device || manager.get_device().data_ != device)
+            buffer.data_->command_pool.owner()->device != device || manager.get_device().data_ != device)
             throw std::invalid_argument("Buffer copy command device mismatch");
         // 両Bufferの所有単位を予約し、記録中の検証をnative記録より前に行う。GPUの使用が終わった時点で回収する。
         // 同じarenaのBuffer同士はcontrol blockが同じなので、保持は1つになる。

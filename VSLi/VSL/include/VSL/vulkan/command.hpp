@@ -34,17 +34,19 @@ namespace VSL_NAMESPACE {
 
         void next();
 
+        // Phaseが記録中、または送信の終了を確認できないslotがあれば、resetせずにstd::logic_errorを送出する。
         void reset();
 
         void reset(std::uint32_t idx);
 
-        // Phaseの記録中は、送信完了まで使用する所有者を保持する。
+        // Phaseの記録中は、送信のWorkが破棄されるまで所有者を保持する。
         void retain(std::shared_ptr<void> resource) const;
 
         std::shared_ptr<VSL_NAMESPACE::impl::CommandBufferImpl> data_;
     };
 
     // フェンスが再利用されても、個々の送信の完了状態を維持する。
+    // 結果だけを保持し、送信が使用する資源やnative fenceは延命しない。
     struct Completion {
         enum class Status {
             PENDING,
@@ -56,6 +58,7 @@ namespace VSL_NAMESPACE {
         Status status() const;
         bool ready() const;
         bool wait(std::uint64_t timeout_ns = UINT64_MAX) const;
+        // 送信前に、送信のWorkが破棄されるまで所有者を保持する。
         void retain(std::shared_ptr<void> resource) const;
         explicit operator bool() const;
         bool operator==(const Completion&) const = default;

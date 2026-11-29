@@ -123,6 +123,37 @@ namespace {
         EXPECT_EQ(cancelled.status(), vsl::Completion::Status::CANCELLED);
     }
 
+    TEST_F(ResourceUseVulkanIntegrationTest, ObservationsFollowTheResultAfterOnlyTheWorkIsReleased) {
+        vsl::CompletionObservation complete, cancelled;
+        vsl::ResourceUseState state;
+        vsl::Completion complete_result, cancelled_result;
+        {
+            auto manager = make_manager().independent(1);
+            {
+                auto phase = manager.start_phase<vsl::ComputePhase>();
+                cancelled_result = phase.completion();
+                cancelled = vsl::CompletionObservation(cancelled_result);
+                state.mark_used(cancelled_result);
+                phase.cancel();
+            }
+            auto phase = manager.start_phase<vsl::ComputePhase>();
+            complete_result = phase.completion();
+            complete = vsl::CompletionObservation(complete_result);
+            state.mark_used(complete_result);
+            ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        }
+        // Phaseとcommand ringが外れてWorkが破棄されても、残った結果から終了状態を観測できる。
+        EXPECT_TRUE(complete_result.data_->work.expired());
+        EXPECT_TRUE(cancelled_result.data_->work.expired());
+        EXPECT_EQ(complete.status(), vsl::Completion::Status::COMPLETE);
+        EXPECT_EQ(cancelled.status(), vsl::Completion::Status::CANCELLED);
+        EXPECT_FALSE(state.busy());
+        complete_result = {};
+        cancelled_result = {};
+        EXPECT_EQ(complete.status(), vsl::Completion::Status::COMPLETE);
+        EXPECT_EQ(cancelled.status(), vsl::Completion::Status::CANCELLED);
+    }
+
     TEST_F(ResourceUseVulkanIntegrationTest, DescriptorUpdatesAfterBindingUseTheLatestResourcesAndFreezeDuringRecording) {
         auto manager = make_manager().independent(1);
         vsl::GraphicResourceManager descriptors(device);

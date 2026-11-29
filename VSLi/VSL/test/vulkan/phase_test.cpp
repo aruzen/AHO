@@ -1,6 +1,8 @@
 #include "support/vulkan_fixture.hpp"
 #include "support/window_fixture.hpp"
 #include "../../src/vulkan/submission.hpp"
+#include <VSL/lifetime/direct.hpp>
+#include <VSL/operation/sync_ops.hpp>
 #include <VSL/vulkan/commands/image_readback.hpp>
 #include <array>
 #include <functional>
@@ -175,14 +177,14 @@ namespace {
     TEST_F(PhaseCompletionVulkanIntegrationTest, SubmittedWorkRetainsItsWaitAndSignalSemaphores) {
         auto manager = make_manager();
         // 寿命の検証に失敗しても使用中のハンドルを破棄しないよう、別の参照を保持する。
-        std::shared_ptr<VSL_NAMESPACE::impl::SemaphoreImpl> available_owner, finished_owner;
+        std::shared_ptr<VSL_NAMESPACE::impl::ResourceHeader> available_owner, finished_owner;
         VSL_NAMESPACE::Completion completion;
         {
             VSL_NAMESPACE::SynchroManager synchronization(device);
             auto available = synchronization.create_semaphore("available", manager.get_buffer().get_size());
             auto finished = synchronization.create_semaphore("finished", manager.get_buffer().get_size());
-            available_owner = available.data_;
-            finished_owner = finished.data_;
+            available_owner = available.data_.owner();
+            finished_owner = finished.data_.owner();
             auto signal = available.data_->semaphores.at(manager.get_current_buffer_idx());
             manager.data_->graphics_queue.submit(vk::SubmitInfo{
                 .signalSemaphoreCount = 1, .pSignalSemaphores = &signal});
@@ -492,14 +494,15 @@ namespace {
         EXPECT_TRUE(held[1].expired());
         EXPECT_TRUE(results[1].data_->work.expired());
         EXPECT_EQ(VSL_NAMESPACE::impl::unresolved_count(*device.data_), 0u);
-        EXPECT_EQ(pool.use_count(), 1);
+        EXPECT_EQ(pool.owner().use_count(), 1);
     }
 
     TEST_F(PhaseCompletionVulkanIntegrationTest, RecordingWhoseNativeResetFailedIsNotReusedAsACommand) {
         const auto native = device.data_->device;
         // RESET_COMMAND_BUFFERを持たないpoolでは、個別のresetを検証layerが拒否して失敗を返す。
-        auto pool = std::make_shared<VSL_NAMESPACE::impl::CommandPoolImpl>();
-        pool->device = device.data_;
+        auto placed = VSL_NAMESPACE::lifetime::make_direct<VSL_NAMESPACE::impl::CommandPoolImpl, VSL_NAMESPACE::operation::CommandPoolRecipe>(
+            VSL_NAMESPACE::impl::ResourceHeader{device.data_});
+        VSL_NAMESPACE::impl::CommandPoolRef pool(*placed.value, std::move(placed.owner));
         pool->command_pool = native.createCommandPool(vk::CommandPoolCreateInfo{.queueFamilyIndex = queue_family});
         VSL_NAMESPACE::CommandBuffer ring(VSL_NAMESPACE::CommandPool{pool}, 1);
         auto data = std::make_shared<VSL_NAMESPACE::impl::CommandManagerImpl>();

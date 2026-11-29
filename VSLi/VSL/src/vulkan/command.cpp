@@ -1,3 +1,5 @@
+#include <VSL/lifetime/direct.hpp>
+#include <VSL/operation/sync_ops.hpp>
 #include <VSL/define.hpp>
 
 #include <VSL/vulkan/_pimpls.hpp>
@@ -12,8 +14,12 @@
 #include <stdexcept>
 
 VSL_NAMESPACE::CommandPool::CommandPool(VSL_NAMESPACE::LogicalDeviceAccessor device) {
-    data_ = std::shared_ptr<VSL_NAMESPACE::impl::CommandPoolImpl>(new VSL_NAMESPACE::impl::CommandPoolImpl);
-    data_->device = device.data_;
+    if (!device.data_ || !device.data_->device)
+        throw std::invalid_argument("Command pool requires a device");
+    // 親Deviceを持つheaderと実体1つを1回の確保で作る。native poolはこの後で作る。
+    auto placed = VSL_NAMESPACE::lifetime::make_direct<VSL_NAMESPACE::impl::CommandPoolImpl, VSL_NAMESPACE::operation::CommandPoolRecipe>(
+        VSL_NAMESPACE::impl::ResourceHeader{device.data_});
+    data_ = VSL_NAMESPACE::impl::CommandPoolRef(*placed.value, std::move(placed.owner));
 
     vk::CommandPoolCreateInfo pool_info;
     pool_info.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer;
@@ -22,7 +28,7 @@ VSL_NAMESPACE::CommandPool::CommandPool(VSL_NAMESPACE::LogicalDeviceAccessor dev
     data_->command_pool = device.data_->device.createCommandPool(pool_info);
 }
 
-VSL_NAMESPACE::CommandPool::CommandPool(std::shared_ptr<VSL_NAMESPACE::impl::CommandPoolImpl> data) : data_(data) {}
+VSL_NAMESPACE::CommandPool::CommandPool(VSL_NAMESPACE::impl::CommandPoolRef data) : data_(std::move(data)) {}
 
 VSL_NAMESPACE::CommandBuffer::CommandBuffer(VSL_NAMESPACE::CommandPool pool, std::uint32_t size) {
     if (!size)
@@ -37,7 +43,7 @@ VSL_NAMESPACE::CommandBuffer::CommandBuffer(VSL_NAMESPACE::CommandPool pool, std
     alloc_info.commandBufferCount = size;
 
     data_->current_buffer_idx = 0;
-    data_->command_buffers = pool.data_->device->device.allocateCommandBuffers(alloc_info);
+    data_->command_buffers = pool.data_.owner()->device->device.allocateCommandBuffers(alloc_info);
 }
 
 VSL_NAMESPACE::CommandBuffer::CommandBuffer(std::shared_ptr<VSL_NAMESPACE::impl::CommandBufferImpl> data) : data_(data) {}
@@ -92,7 +98,7 @@ VSL_NAMESPACE::impl::CommandBufferImpl::~CommandBufferImpl() {
         return;
     // 確保を行わずに閉じる。使用の終了を確認できないslotは、native command bufferとpoolをWorkへ移し、
     // fence・Device・保持と合わせてDeviceへ預ける。確認できたslotだけをここで解放する。
-    const auto device = command_pool->device->device;
+    const auto device = command_pool.owner()->device->device;
     for (std::size_t i = 0; i < command_buffers.size(); ++i) {
         const auto command = command_buffers[i];
         if (i < submissions.size() && submissions[i] && !wait_until_unused(*submissions[i])) {
@@ -161,11 +167,6 @@ void VSL_NAMESPACE::CommandManager::wait_idle() {
     }
     // device全体の完了で、ringの送信と、ringの破棄時に確認できなかった送信を確定する。
     settle(vk::Result::eSuccess);
-}
-
-VSL_NAMESPACE::impl::CommandPoolImpl::~CommandPoolImpl() {
-    if (command_pool)
-        device->device.destroyCommandPool(command_pool);
 }
 
 VSL_NAMESPACE::LogicalDeviceAccessor VSL_NAMESPACE::CommandManager::get_device() const {

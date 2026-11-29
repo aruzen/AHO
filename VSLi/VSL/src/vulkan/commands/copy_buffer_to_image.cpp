@@ -56,7 +56,7 @@ namespace {
                            const VSL_NAMESPACE::CommandManager& manager) {
         const auto& device = image.data_.owner()->device;
         if (!commands.data_ || !commands.data_->command_pool || !manager.data_ ||
-            commands.data_->command_pool->device != device || manager.data_->device != device)
+            commands.data_->command_pool.owner()->device != device || manager.data_->device != device)
             throw std::invalid_argument("Image upload requires commands on the same device");
     }
 

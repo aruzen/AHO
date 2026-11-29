@@ -173,6 +173,7 @@
     <ClInclude Include="VSL\include\VSL\utils\typed_resource_bundle.hpp" />
     <ClInclude Include="VSL\include\VSL\utils\typed_resource_bundle_detail.hpp" />
     <ClInclude Include="VSL\include\VSL\utils\typed_frame_resources.hpp" />
+    <ClInclude Include="VSL\include\VSL\utils\typed_buffer_placement.hpp" />
     <ClInclude Include="VSL\include\VSL\utils\typed_shader.hpp" />
     <ClInclude Include="VSL\include\VSL\utils\typed_resources.hpp" />
     <ClInclude Include="VSL\include\VSL\utils\typed_descriptor_schema.hpp" />
@@ -301,6 +302,7 @@
     <ClCompile Include="VSL\src\vulkan\vulkan.cpp" />
     <ClCompile Include="VSL\src\window.cpp" />
     <ClCompile Include="VSL\src\utils\typed_frame_resources.cpp" />
+    <ClCompile Include="VSL\src\utils\typed_buffer_placement.cpp" />
     <ClCompile Include="VSL\src\utils\typed_resource_bundle.cpp" />
     <ClCompile Include="VSL\src\window_plugin.cpp" />
   </ItemGroup>

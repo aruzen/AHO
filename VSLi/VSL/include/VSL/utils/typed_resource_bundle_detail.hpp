@@ -2,6 +2,7 @@
 #include "typed_resource_allocation.hpp"
 #include "typed_resources.hpp"
 #include "typed_frame_resources.hpp"
+#include "typed_buffer_placement.hpp"
 #include <optional>
 
 namespace VSL_NAMESPACE::typed {
@@ -71,7 +72,10 @@ namespace VSL_NAMESPACE::typed {
             typename BundleSets<typename Schema::Resources::Sets>::Optional sets;
         };
         template<typename Schema, typename Spec, typename Inputs>
-        auto make_bundle_values(LogicalDeviceAccessor device, const ResourceAllocationPlan<Schema>& plan, const Inputs& inputs);
+        auto make_bundle_values(std::span<impl::BufferRef>& placed, const ResourceAllocationPlan<Schema>& plan, const Inputs& inputs);
+        // 同じscopeの内部Bufferの生成要求を、構築と同じSpec・要素の順に並べる。
+        template<ResourceScope scope, typename Schema>
+        std::vector<impl::BufferRequest> bundle_buffer_requests(const ResourceAllocationPlan<Schema>& plan);
         template<ResourceScope scope, typename Schema, typename Inputs>
         auto make_bundle_storage(LogicalDeviceAccessor device, const ResourceAllocationPlan<Schema>& plan, const Inputs& inputs);
         template<typename Schema, typename Spec>
@@ -139,7 +143,7 @@ namespace VSL_NAMESPACE::typed {
             }(std::make_index_sequence<std::tuple_size_v<Tuple>>{});
         }
         template<typename Schema, typename Spec, typename Inputs>
-        auto make_bundle_values(LogicalDeviceAccessor device, const ResourceAllocationPlan<Schema>& plan, const Inputs& inputs) {
+        auto make_bundle_values(std::span<impl::BufferRef>& placed, const ResourceAllocationPlan<Schema>& plan, const Inputs& inputs) {
             using Value = BundleValue<Schema, Spec>;
             return [&]<size_t... indices>(std::index_sequence<indices...>) {
                 if constexpr (Spec::EXTERNAL) {
@@ -147,16 +151,35 @@ namespace VSL_NAMESPACE::typed {
                     return typename Value::Type{{typename Value::Element{input.values[indices].descriptor()}...}};
                 } else {
                     const auto count = plan.template entry<Spec::SET, Spec::BINDING>().elements;
-                    return typename Value::Type{{(static_cast<void>(indices), typename Value::Element(device, std::in_place, count))...}};
+                    // 配置済みの実体を要求と同じ順に受け取る。
+                    auto storage = placed.first<Value::Binding::POINT.amount>();
+                    placed = placed.subspan(Value::Binding::POINT.amount);
+                    return typename Value::Type{{typename Value::Element(std::move(storage[indices]), count)...}};
                 }
             }(std::make_index_sequence<Value::Binding::POINT.amount>{});
         }
+        template<ResourceScope scope, typename Schema>
+        std::vector<impl::BufferRequest> bundle_buffer_requests(const ResourceAllocationPlan<Schema>& plan) {
+            std::vector<impl::BufferRequest> requests;
+            bundle_for_each<typename Schema::Allocations>([&]<typename Spec>() {
+                if constexpr (Spec::SCOPE == scope && !Spec::EXTERNAL) {
+                    using Value = BundleValue<Schema, Spec>;
+                    const auto count = plan.template entry<Spec::SET, Spec::BINDING>().elements;
+                    for (size_t element = 0; element < Value::Binding::POINT.amount; ++element)
+                        requests.push_back(Value::Element::Request(count));
+                }
+            });
+            return requests;
+        }
+        // 同じscopeの内部Bufferを一つのarenaへまとめて置く。記録時は各Bufferの実体を直接参照し、arenaを一度だけ保持する。
         template<ResourceScope scope, typename Schema, typename Inputs>
         auto make_bundle_storage(LogicalDeviceAccessor device, const ResourceAllocationPlan<Schema>& plan, const Inputs& inputs) {
             BundleStorageType<Schema> storage;
+            auto buffers = place_buffers(device, bundle_buffer_requests<scope>(plan));
+            std::span<impl::BufferRef> placed(buffers);
             bundle_for_each<typename Schema::Allocations>([&]<typename Spec>() {
                 if constexpr (Spec::SCOPE == scope)
-                    std::get<Schema::Index(Spec::SET, Spec::BINDING)>(storage).emplace(make_bundle_values<Schema, Spec>(device, plan, inputs));
+                    std::get<Schema::Index(Spec::SET, Spec::BINDING)>(storage).emplace(make_bundle_values<Schema, Spec>(placed, plan, inputs));
             });
             return storage;
         }

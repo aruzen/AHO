@@ -96,6 +96,35 @@ namespace {
         EXPECT_EQ(shared_sets[1], shared_sets[2]);
     }
 
+    TEST_F(TypedBundleVulkanIntegrationTest, BuffersOfOneScopeShareOneArenaOwner) {
+        auto manager = make_manager().independent(2);
+        CountingManager descriptors(device);
+        Bundle bundle(manager, descriptors, sizes());
+        initialize_shared(bundle);
+        std::array<std::shared_ptr<vsl::impl::ResourceHeader>, 2> frames, shared;
+        for (size_t slot = 0; slot < 2; ++slot) {
+            auto phase = manager.start_phase<vsl::ComputePhase>();
+            const auto& frame = bundle.get(phase);
+            const auto& local = frame.buffer<2, 0>().backend().backend();
+            const auto& runtime = frame.buffer<2, 3>().backend().backend();
+            // フレームごとのBufferは別の実体で、同じフレームのarenaを共有する。
+            EXPECT_NE(local.get(), runtime.get());
+            EXPECT_EQ(local.owner(), runtime.owner());
+            const auto& bias = frame.buffer<2, 1>().backend().backend();
+            const auto& first = frame.buffer<5, 0, 0>().backend().backend();
+            const auto& second = frame.buffer<5, 0, 1>().backend().backend();
+            EXPECT_EQ(bias.owner(), first.owner());
+            EXPECT_EQ(first.owner(), second.owner());
+            EXPECT_NE(local.owner(), bias.owner());
+            frames[slot] = local.owner();
+            shared[slot] = bias.owner();
+            phase.cancel();
+            manager.get_buffer().next();
+        }
+        EXPECT_NE(frames[0], frames[1]);
+        EXPECT_EQ(shared[0], shared[1]);
+    }
+
     TEST_F(TypedBundleVulkanIntegrationTest, AutomaticallyConnectedSparseSetsAndArraysReachTheShaderAcrossSlotReuse) {
         auto manager = make_manager().independent(3);
         CountingManager descriptors(device);

@@ -196,4 +196,14 @@ namespace {
         const auto slots = two_buffer_plan();
         EXPECT_THROW(lifetime::ArenaBuilder::Create({}, slots), std::invalid_argument);
     }
+
+    TEST_F(BufferArenaVulkanIntegrationTest, PlacedBuffersRequireAnOwnerWithADevice) {
+        auto buffers = make_two_buffers(device);
+        const auto placed = lifetime::buffer_ref(buffers.arena, *buffers.first);
+        EXPECT_NO_THROW((Native(placed)));
+        // 実体とhandleが有効でも、ownerがなければDeviceを解決できないため拒否する。
+        EXPECT_THROW((Native(vsl::impl::BufferRef(*placed, {}))), std::invalid_argument);
+        EXPECT_THROW((Native(vsl::impl::BufferRef(*placed, std::make_shared<vsl::impl::ResourceHeader>()))), std::invalid_argument);
+        EXPECT_THROW((Native(vsl::impl::BufferRef{})), std::invalid_argument);
+    }
 } // namespace

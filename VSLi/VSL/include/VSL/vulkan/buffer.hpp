@@ -26,6 +26,8 @@ namespace VSL_NAMESPACE {
         constexpr static SharingMode MODE = share_mode;
 
         Buffer(LogicalDeviceAccessor device, size_t size, std::optional<CommandManager> manager = std::nullopt);
+        // arenaなどに配置済みの実体を受け取る。ownerか親Deviceが空、または用途とmemory propertyが型の要求を満たさなければstd::invalid_argument。
+        explicit Buffer(impl::BufferRef storage);
 
         template<typename T>
         requires(!std::is_integral_v<T>) && (VSL_NAMESPACE::contain<mem_property, MemoryProperty::HOST_VISIBLE>())
@@ -278,6 +280,14 @@ namespace VSL_NAMESPACE {
     template<VSL_NAMESPACE::MemoryType mem_type, VSL_NAMESPACE::MemoryProperty mem_property, VSL_NAMESPACE::SharingMode sharing_mode>
     VSL_NAMESPACE::Buffer<mem_type, mem_property, sharing_mode>::Buffer(LogicalDeviceAccessor device, size_t size, std::optional<CommandManager> manager)
         : BufferAccessor(MakeBuffer(device, size, mem_type, mem_property, sharing_mode)) {}
+
+    template<MemoryType mem_type, MemoryProperty mem_property, SharingMode sharing_mode>
+    VSL_NAMESPACE::Buffer<mem_type, mem_property, sharing_mode>::Buffer(impl::BufferRef storage) : BufferAccessor(std::move(storage)) {
+        // 実体と所有単位・親Deviceの両方が必要。ownerのない参照は後の操作でDeviceを解決できない。
+        if (!*this || !backend().owner() || !backend().owner()->device || !contain(get_usage(), mem_type) ||
+            !contain(get_memory_properties(), mem_property))
+            throw std::invalid_argument("Placed buffer does not satisfy the Buffer type");
+    }
 
     template<MemoryType mem_type, MemoryProperty mem_property, SharingMode sharing_mode>
     template<typename T>

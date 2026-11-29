@@ -1,6 +1,7 @@
 #include <VSL/vulkan/commands/copy_buffer.hpp>
 #include <VSL/vulkan/_pimpls.hpp>
 #include <VSL/operation/buffer_ops.hpp>
+#include "../submission.hpp"
 #include <stdexcept>
 
 namespace VSL_NAMESPACE::command {
@@ -23,13 +24,13 @@ namespace VSL_NAMESPACE::command {
         if (!buffer.data_ || !buffer.data_->command_pool || !manager.data_ ||
             buffer.data_->command_pool->device != _source->device || manager.get_device().data_ != _source->device)
             throw std::invalid_argument("Buffer copy command device mismatch");
-        if (auto submission = buffer.data_->recording_submission)
-            submission->resources.reserve(submission->resources.size() + 2);
-
-        buffer.retain(_source);
-        buffer.retain(_destination);
+        // 両Bufferの予約と記録中の検証をnative記録より前に行い、GPUの使用が終わった時点で回収する。
+        impl::CompletionRetention retention(buffer, 2);
+        retention.add(_source);
+        retention.add(_destination);
 
         auto command = buffer.data_->command_buffers.at(buffer.get_current_buffer_idx());
         operation::record_buffer_copy(command, *_source, *_destination, _bytes, _source_offset, _destination_offset, _host_read);
+        retention.commit();
     }
 } // namespace VSL_NAMESPACE::command

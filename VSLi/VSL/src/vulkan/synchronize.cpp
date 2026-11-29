@@ -1,5 +1,6 @@
 #include <VSL/vulkan/synchronize.hpp>
 #include <VSL/vulkan/_pimpls.hpp>
+#include "submission.hpp"
 #include <stdexcept>
 
 namespace VSL_NAMESPACE {
@@ -12,15 +13,9 @@ namespace VSL_NAMESPACE {
             if (!data || data->fences.empty())
                 throw std::logic_error("Fence has been destroyed");
         }
-        void remember_completion(const std::shared_ptr<impl::FenceImpl>& data, std::size_t index) {
-            if (index < data->submissions.size())
-                if (auto submission = data->submissions[index].lock())
-                    (void)Completion{submission}.status();
-        }
-        void remember_completions(const std::shared_ptr<impl::FenceImpl>& data) {
-            // 公開APIでフェンスをリセット・破棄する前に、以前の送信結果を保存する。
-            for (std::size_t i = 0; i < data->submissions.size(); ++i)
-                remember_completion(data, i);
+        void track_all(impl::SubmissionSnapshot& works, const impl::FenceImpl& fence) {
+            for (std::size_t i = 0; i < fence.submissions.size(); ++i)
+                works.track(fence, i);
         }
     } // namespace
     impl::SemaphoreImpl::~SemaphoreImpl() {
@@ -46,35 +41,59 @@ namespace VSL_NAMESPACE {
             data->device->device.destroySemaphore(handle);
         data->semaphores.clear();
     }
+    // 各操作は入口でfenceと追跡中の送信の所有を確保する。観測で確定した保持は操作の後で解放するため、
+    // deleterがこのholderを別のfenceへ代入しても、入口のfenceを操作する。
     bool FenceHolder::wait(std::uint64_t timeout) {
-        require_fence(data_);
-        const bool ready = data_->device->device.waitForFences(data_->fences, true, timeout) == vk::Result::eSuccess;
-        if (ready)
-            remember_completions(data_);
-        return ready;
+        const auto data = data_;
+        require_fence(data);
+        if (data->device->device.waitForFences(data->fences, true, timeout) != vk::Result::eSuccess)
+            return false;
+        // signalされたfenceで追跡している送信の結果を保存する。
+        impl::SubmissionSnapshot works;
+        track_all(works, *data);
+        works.observe();
+        return true;
     }
     bool FenceHolder::wait(std::uint32_t index, std::uint64_t timeout) {
-        require_fence(data_);
-        const bool ready = data_->device->device.waitForFences(data_->fences.at(index), true, timeout) == vk::Result::eSuccess;
-        if (ready)
-            remember_completion(data_, index);
-        return ready;
+        const auto data = data_;
+        require_fence(data);
+        if (data->device->device.waitForFences(data->fences.at(index), true, timeout) != vk::Result::eSuccess)
+            return false;
+        impl::SubmissionSnapshot works;
+        works.track(*data, index);
+        works.observe();
+        return true;
     }
     void FenceHolder::reset() {
-        require_fence(data_);
-        remember_completions(data_);
-        data_->device->device.resetFences(data_->fences);
+        const auto data = data_;
+        require_fence(data);
+        // 全slotの送信を先に確かめ、終了を確認できないslotがあればどのfenceもresetしない。
+        impl::SubmissionSnapshot works;
+        track_all(works, *data);
+        works.observe();
+        works.require_unused("Fence is still used by a submission");
+        data->device->device.resetFences(data->fences);
     }
     void FenceHolder::reset(std::uint32_t index) {
-        require_fence(data_);
-        remember_completion(data_, index);
-        data_->device->device.resetFences(data_->fences.at(index));
+        const auto data = data_;
+        require_fence(data);
+        const auto fence = data->fences.at(index);
+        // 終了した送信は結果を先に保存し、終了を確認できなければresetしない。
+        impl::SubmissionSnapshot works;
+        works.track(*data, index);
+        works.observe();
+        works.require_unused("Fence slot is still used by a submission");
+        data->device->device.resetFences(fence);
     }
     void FenceHolder::destroy() {
-        if (!data_)
+        const auto data = data_;
+        if (!data)
             return;
-        auto data = data_;
-        remember_completions(data);
+        // 全slotの送信を先に確かめ、終了を確認できなければ登録もnative fenceも変更しない。
+        impl::SubmissionSnapshot works;
+        track_all(works, *data);
+        works.observe();
+        works.require_unused("Fence is still used by a submission");
         if (auto manager = data->manager.lock())
             erase_handle(manager->fences, data);
         for (auto handle : data->fences)

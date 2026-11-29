@@ -21,6 +21,8 @@ add_library(VSL STATIC
         ./VSL/src/utils/shader_compiler.cpp
         VSL/src/vulkan/render_pass.cpp
         VSL/src/vulkan/phase.cpp
+        VSL/src/vulkan/submission.cpp
+        VSL/src/vulkan/submission.hpp
         VSL/src/vulkan/descriptor_set_manager.cpp
         VSL/src/vulkan/descriptor.cpp
         VSL/src/vulkan/image.cpp
@@ -51,6 +53,8 @@ add_library(VSL STATIC
         VSL/src/vulkan/buffer.cpp
         VSL/src/operation/buffer_ops.cpp
         VSL/src/private/VSL/operation/buffer_ops.hpp
+        VSL/src/operation/submission_ops.cpp
+        VSL/src/private/VSL/operation/submission_ops.hpp
         VSL/src/vulkan/swapchain.cpp
         VSL/src/vulkan/commands/copy_image_to_buffer.cpp
         VSL/src/vulkan/commands/render_pass_end.cpp

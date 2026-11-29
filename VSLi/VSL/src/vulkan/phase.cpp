@@ -1,4 +1,5 @@
-#include <VSL/vulkan/_pimpls.hpp>
+#include "submission.hpp"
+#include <VSL/operation/submission_ops.hpp>
 #include <VSL/vulkan/phase.hpp>
 #include <exception>
 #include <stdexcept>
@@ -7,42 +8,6 @@ namespace VSL_NAMESPACE {
     struct DefaultPhase::Presentation {
         vk::UniqueFence acquire_fence;
     };
-
-    Completion::Status Completion::status() const {
-        if (!data_)
-            return Status::CANCELLED;
-        if (data_->status == Status::SUBMITTED &&
-            data_->device->device.getFenceStatus(data_->fence) == vk::Result::eSuccess)
-            data_->status = Status::COMPLETE;
-        return data_->status;
-    }
-    bool Completion::ready() const {
-        return status() == Status::COMPLETE;
-    }
-    bool Completion::wait(std::uint64_t timeout) const {
-        auto current = status();
-        if (current == Status::COMPLETE)
-            return true;
-        if (current != Status::SUBMITTED)
-            return false;
-        if (data_->device->device.waitForFences(data_->fence, true, timeout) != vk::Result::eSuccess)
-            return false;
-        data_->status = Status::COMPLETE;
-        return true;
-    }
-    void Completion::retain(std::shared_ptr<void> resource) const {
-        if (!data_ || data_->status != Status::PENDING)
-            throw std::logic_error("Resources must be retained before submission");
-        data_->resources.push_back(std::move(resource));
-    }
-    impl::SubmissionImpl::~SubmissionImpl() {
-        if (status == Completion::Status::SUBMITTED) {
-            const auto result = device->device.waitForFences(1, &fence, true, UINT64_MAX);
-            status = result == vk::Result::eSuccess ? Completion::Status::COMPLETE : Completion::Status::CANCELLED;
-        }
-        if (observed_status)
-            *observed_status = status == Completion::Status::PENDING ? Completion::Status::CANCELLED : status;
-    }
 
     ComputePhase::ComputePhase(CommandManager manager,
                                std::optional<SemaphoreHolder> available,
@@ -73,15 +38,19 @@ namespace VSL_NAMESPACE {
         auto device = manager.data_->device->device;
         if (buffers->submissions.size() < buffers->command_buffers.size())
             buffers->submissions.resize(buffers->command_buffers.size());
-        auto previous = buffers->submissions.at(frame_slot);
-        if (previous && previous->status == Completion::Status::SUBMITTED)
-            Completion{previous}.wait();
+        const auto previous = buffers->submissions.at(frame_slot);
+        // 前の送信の結果を保存し、使用の終了を確認してからcommand bufferとfenceを再利用する。
+        if (previous) {
+            if (!impl::wait_until_unused(*previous))
+                throw std::runtime_error("Previous submission on this frame slot could not be confirmed");
+            // 結果を保存した後で保持を解放する。解放中にslotが使われた場合はbegin()で拒否する。
+            impl::release_completion_resources(*previous);
+        }
         if (next_image_available && next_image_available->data_->semaphores.size() <= frame_slot)
             throw std::invalid_argument("Acquire semaphore count must cover frame slots");
         if (in_flight_fence && in_flight_fence->data_->fences.size() <= frame_slot)
             throw std::invalid_argument("Fence count must cover frame slots");
-        auto next = std::make_shared<impl::SubmissionImpl>();
-        next->device = manager.data_->device;
+        auto next = impl::make_submission_work(manager.data_->device);
         if (next_image_available)
             next->resources.push_back(next_image_available->data_);
         if (calculation_finish)
@@ -98,17 +67,26 @@ namespace VSL_NAMESPACE {
                 next->owned_fence = std::make_shared<vk::UniqueFence>(device.createFenceUnique({}));
             next->fence = **next->owned_fence;
         }
-        completion_ = Completion{next};
+        work = next;
+        completion_ = Completion{next->result};
         buffers->acquired_image_index.reset();
         buffers->acquired_swapchain.reset();
     }
 
     void ComputePhase::begin() {
         auto buffers = manager.data_->command_buffer;
-        buffers->command_buffers.at(frame_slot).reset();
-        buffers->command_buffers.at(frame_slot).begin(vk::CommandBufferBeginInfo{});
+        // 準備の後に別の記録や送信がslotを使い始めていれば、native commandをresetしない。
+        if (buffers->recording)
+            throw std::logic_error("A phase is already recording on this manager");
+        if (const auto& previous = buffers->submissions.at(frame_slot); previous && impl::in_use(*previous))
+            throw std::logic_error("Frame slot is still used by a submission");
+        auto command = buffers->command_buffers.at(frame_slot);
+        // 取消や送信失敗でresetできなかった内容も引き継がない。resetに失敗した場合は記録を始めない。
+        command.reset();
+        command.begin(vk::CommandBufferBeginInfo{});
         buffers->recording = true;
-        buffers->recording_submission = completion_.data_;
+        buffers->recording_slot = frame_slot;
+        buffers->recording_submission = work;
         state = State::WAIT_SUBMIT;
     }
     void ComputePhase::setup() {
@@ -133,41 +111,67 @@ namespace VSL_NAMESPACE {
         auto stages = vk::PipelineStageFlags(static_cast<std::uint32_t>(wait_stage));
         if (!stages && !waits.empty())
             throw std::invalid_argument("Semaphore wait stage cannot be empty");
+        // 外部fenceで追跡している前の送信の結果を保存し、終了を確認できなければ記録を保ったまま拒否する。
+        // 確定した保持はsnapshotの破棄で、この送信の状態を公開した後に解放する。
+        impl::SubmissionSnapshot fence_users;
+        if (const auto& external = work->external_fence) {
+            if (external->fences.size() <= frame_slot || external->fences[frame_slot] != work->fence ||
+                external->submissions.size() <= frame_slot)
+                throw std::logic_error("Completion fence has been destroyed");
+            fence_users.track(*external, frame_slot);
+            fence_users.observe();
+            fence_users.require_unused("Completion fence is still used by another submission");
+        }
         auto command = buffers->command_buffers.at(frame_slot);
-        command.end();
         auto device = manager.data_->device->device;
-        device.resetFences(completion_.data_->fence); // 画像の取得に成功するまでフェンスをリセットしない。
-        vk::SubmitInfo info{
-            .waitSemaphoreCount = static_cast<std::uint32_t>(waits.size()), .pWaitSemaphores = waits.data(), .pWaitDstStageMask = &stages, .commandBufferCount = 1, .pCommandBuffers = &command, .signalSemaphoreCount = static_cast<std::uint32_t>(signals.size()), .pSignalSemaphores = signals.data()};
         try {
-            manager.data_->graphics_queue.submit(info, completion_.data_->fence);
+            command.end();
+            device.resetFences(work->fence); // 画像の取得に成功するまでフェンスをリセットしない。
         } catch (...) {
-            buffers->recording = false;
-            buffers->recording_submission.reset();
-            completion_.data_->status = Completion::Status::CANCELLED;
-            state = State::ERROR_;
+            // 送信前の失敗では記録を破棄し、同じ内容を再びend・送信しない。
+            ComputePhase::cancel();
             throw;
         }
-        completion_.data_->status = Completion::Status::SUBMITTED;
-        if (auto& external = completion_.data_->external_fence)
-            external->submissions.at(frame_slot) = completion_.data_;
-        buffers->submissions.at(frame_slot) = completion_.data_;
+        vk::SubmitInfo info{
+            .waitSemaphoreCount = static_cast<std::uint32_t>(waits.size()), .pWaitSemaphores = waits.data(), .pWaitDstStageMask = &stages, .commandBufferCount = 1, .pCommandBuffers = &command, .signalSemaphoreCount = static_cast<std::uint32_t>(signals.size()), .pSignalSemaphores = signals.data()};
+        const auto result = operation::submit_queue(manager.data_->graphics_queue, info, work->fence);
+        const auto use = impl::submitted_use(result);
         buffers->recording = false;
         buffers->recording_submission.reset();
-        state = State::FINISH_SUBMIT;
+        // 投入されなかった記録は無効化する。resetに失敗した内容も、次の記録の前にbegin()がresetする。
+        if (use == impl::SubmissionUse::NOT_SUBMITTED || use == impl::SubmissionUse::LOST)
+            (void)operation::reset_command_buffer(command);
+        impl::save_submit_result(*work, use);
+        if (impl::in_use(*work)) {
+            // 使用の終了を確認するまで、同じslotのcommand bufferとfenceを再利用しない。
+            if (const auto& external = work->external_fence)
+                external->submissions[frame_slot] = work;
+            buffers->submissions.at(frame_slot) = work;
+        }
+        state = use == impl::SubmissionUse::IN_FLIGHT ? State::FINISH_SUBMIT : State::ERROR_;
+        // phase・ring・結果の状態を公開してから、投入されなかった送信の保持を解放する。
+        impl::release_completion_resources(*work);
+        if (use != impl::SubmissionUse::IN_FLIGHT)
+            throw std::runtime_error("Queue submission failed: " + vk::to_string(result));
         return SubmitResult::SUCCESS;
     }
     void ComputePhase::cancel() {
         if (state != State::WAIT_SUBMIT && state != State::BEFORE_SETUP)
             return;
-        if (completion_)
-            completion_.data_->status = Completion::Status::CANCELLED;
         auto buffers = manager.data_->command_buffer;
-        if (buffers->recording_submission == completion_.data_) {
+        if (work && buffers->recording_submission == work) {
             buffers->recording = false;
             buffers->recording_submission.reset();
+            // 記録を無効化してから、記録が参照する保持を解放する。
+            // resetに失敗した内容は、次の記録の前にbegin()がresetし、送信には使わない。
+            (void)operation::reset_command_buffer(buffers->command_buffers.at(frame_slot));
         }
+        if (work)
+            impl::cancel_submission(*work);
         state = State::ERROR_;
+        // phase・ring・結果の状態を公開してから保持を解放する。
+        if (work)
+            impl::release_completion_resources(*work);
     }
     void ComputePhase::finish_noexcept() noexcept {
         try {

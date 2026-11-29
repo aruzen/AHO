@@ -1,4 +1,5 @@
 #include "support/vulkan_fixture.hpp"
+#include "../../../src/vulkan/submission.hpp"
 #include <VSL/vulkan/commands/copy_buffer.hpp>
 
 namespace {
@@ -7,6 +8,11 @@ namespace {
     };
 
     using Native = vsl::Buffer<vsl::MemoryType::TRANSFER_SOURCE | vsl::MemoryType::TRANSFER_DESTINATION, vsl::MemoryProperty::HOST_VISIBLE>;
+
+    // 一つのcontrol blockが複数のBufferを所有する構成。
+    struct SharedOwner {
+        std::shared_ptr<vsl::impl::BufferImpl> first, second;
+    };
 
     bool CopyBufferVulkanIntegrationTest::validate_vulkan() const {
         return true;
@@ -52,5 +58,137 @@ namespace {
         auto manager = make_manager();
         vsl::CommandBuffer empty(std::shared_ptr<vsl::impl::CommandBufferImpl>{});
         EXPECT_THROW(vsl::command::CopyBuffer(&a, &b, 4).invoke(manager.get_pool(), empty, manager), std::invalid_argument);
+    }
+
+    TEST_F(CopyBufferVulkanIntegrationTest, WorkKeepsBuffersWithoutWrappersUntilTheResultIsObservedComplete) {
+        auto manager = make_manager();
+        Native destination(device, 4);
+        auto mapping = destination.data();
+        mapping.write(std::array<std::byte, 4>{});
+        const auto destination_owners = destination.data_.use_count();
+        std::weak_ptr<vsl::impl::BufferImpl> source_weak;
+        vsl::Completion result;
+        {
+            auto phase = manager.start_phase<vsl::ComputePhase>();
+            {
+                Native source(device, 4);
+                source_weak = source.data_;
+                source.data().write(std::array<std::byte, 4>{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}});
+                phase << vsl::command::CopyBuffer(&source, &destination, 4, 0, 0, true);
+            }
+            // 元のBufferとコマンドを手放しても、記録中のWorkが保持する。
+            EXPECT_FALSE(source_weak.expired());
+            EXPECT_EQ(destination.data_.use_count(), destination_owners + 1);
+            result = phase.completion();
+            ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        }
+        // Phaseを破棄しても、完了を観測するまでは送信済みslotのWorkが保持する。
+        EXPECT_FALSE(source_weak.expired());
+        ASSERT_TRUE(result.wait());
+        // 結果とWorkが残っていても、使用完了で回収する保持は外れる。
+        EXPECT_TRUE(source_weak.expired());
+        EXPECT_EQ(destination.data_.use_count(), destination_owners);
+        const auto work = result.data_->work.lock();
+        ASSERT_TRUE(work);
+        EXPECT_TRUE(work->completion_resources.empty());
+        EXPECT_EQ(result.status(), vsl::Completion::Status::COMPLETE);
+        const auto bytes = mapping.read(4);
+        EXPECT_EQ(bytes[0], std::byte{1});
+        EXPECT_EQ(bytes[3], std::byte{4});
+    }
+
+    TEST_F(CopyBufferVulkanIntegrationTest, SubmissionOnAnotherSlotLeavesThePreviousResultAndRetention) {
+        auto manager = make_manager().independent(2);
+        Native first_source(device, 4), second_source(device, 4), destination(device, 8);
+        auto mapping = destination.data();
+        mapping.write(std::array<std::byte, 8>{});
+        first_source.data().write(std::array<std::byte, 4>{std::byte{11}, std::byte{12}, std::byte{13}, std::byte{14}});
+        second_source.data().write(std::array<std::byte, 4>{std::byte{21}, std::byte{22}, std::byte{23}, std::byte{24}});
+        const auto first_owners = first_source.data_.use_count();
+        vsl::Completion first;
+        std::uint32_t first_slot = 0;
+        {
+            auto phase = manager.start_phase<vsl::ComputePhase>();
+            first_slot = phase.frame_slot;
+            phase << vsl::command::CopyBuffer(&first_source, &destination, 4, 0, 0, true);
+            first = phase.completion();
+            ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        }
+        manager.get_buffer().next();
+        {
+            auto phase = manager.start_phase<vsl::ComputePhase>();
+            ASSERT_NE(phase.frame_slot, first_slot);
+            phase << vsl::command::CopyBuffer(&second_source, &destination, 4, 0, 4, true);
+            ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+            ASSERT_TRUE(phase.completion().wait());
+        }
+        // 別slotの送信と観測は、前の送信の結果・Work・保持を置き換えない。
+        EXPECT_EQ(first.data_->status, vsl::Completion::Status::SUBMITTED);
+        EXPECT_EQ(manager.get_buffer().data_->submissions.at(first_slot), first.data_->work.lock());
+        EXPECT_EQ(first_source.data_.use_count(), first_owners + 1);
+        ASSERT_TRUE(first.wait());
+        EXPECT_EQ(first_source.data_.use_count(), first_owners);
+        const auto bytes = mapping.read(8);
+        EXPECT_EQ(bytes[0], std::byte{11});
+        EXPECT_EQ(bytes[4], std::byte{21});
+    }
+
+    TEST_F(CopyBufferVulkanIntegrationTest, CancellationReleasesRetainedBuffersBeforeThePhaseIsDestroyed) {
+        auto manager = make_manager();
+        Native destination(device, 4);
+        const auto destination_owners = destination.data_.use_count();
+        std::weak_ptr<vsl::impl::BufferImpl> source_weak;
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        {
+            Native source(device, 4);
+            source_weak = source.data_;
+            phase << vsl::command::CopyBuffer(&source, &destination, 4);
+        }
+        ASSERT_FALSE(source_weak.expired());
+        const auto result = phase.completion();
+        phase.cancel();
+        // 記録を無効化してから回収し、PhaseとCompletionが残っていても保持しない。
+        EXPECT_EQ(result.status(), vsl::Completion::Status::CANCELLED);
+        EXPECT_TRUE(source_weak.expired());
+        EXPECT_EQ(destination.data_.use_count(), destination_owners);
+        auto next = manager.start_phase<vsl::ComputePhase>();
+        EXPECT_EQ(next.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        EXPECT_TRUE(next.completion().wait());
+    }
+
+    TEST_F(CopyBufferVulkanIntegrationTest, AliasesOfOneControlBlockAreRetainedOnce) {
+        auto manager = make_manager();
+        Native first(device, 4), second(device, 4);
+        auto owner = std::make_shared<SharedOwner>(SharedOwner{first.data_, second.data_});
+        Native first_alias = first, second_alias = second;
+        first_alias.data_ = std::shared_ptr<vsl::impl::BufferImpl>(owner, owner->first.get());
+        second_alias.data_ = std::shared_ptr<vsl::impl::BufferImpl>(owner, owner->second.get());
+        const auto owners = owner.use_count();
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        phase << vsl::command::CopyBuffer(&first_alias, &second_alias, 4) << vsl::command::CopyBuffer(&second_alias, &first_alias, 4);
+        const auto work = manager.get_buffer().data_->recording_submission;
+        ASSERT_TRUE(work);
+        EXPECT_EQ(work->completion_resources.size(), 1u);
+        EXPECT_EQ(owner.use_count(), owners + 1);
+        phase.cancel();
+        EXPECT_EQ(owner.use_count(), owners);
+    }
+
+    TEST_F(CopyBufferVulkanIntegrationTest, FailedRegistrationReleasesItsReferences) {
+        auto manager = make_manager();
+        Native a(device, 4), b(device, 4);
+        const auto owners = a.data_.use_count();
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        const auto buffer = manager.get_buffer();
+        {
+            vsl::impl::CompletionRetention retention(buffer, 1);
+            retention.add(a.data_);
+            EXPECT_EQ(a.data_.use_count(), owners + 1);
+            EXPECT_THROW(retention.add(b.data_), std::logic_error);
+        }
+        // commitしなかった登録は、予約前の状態へ戻す。
+        EXPECT_EQ(a.data_.use_count(), owners);
+        EXPECT_TRUE(buffer.data_->recording_submission->completion_resources.empty());
+        phase.cancel();
     }
 } // namespace

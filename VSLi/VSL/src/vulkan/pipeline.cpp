@@ -6,7 +6,7 @@
 VSL_NAMESPACE::GraphicsPipeline::GraphicsPipeline(VSL_NAMESPACE::PipelineLayoutAccessor layout, VSL_NAMESPACE::RenderPassAccessor pass, std::uint32_t subpass) {
     if (!pass.data_ || subpass >= pass.description().subpasses.size())
         throw std::out_of_range("Pipeline subpass index");
-    if (!layout.data_ || !layout.data_->info || layout.data_->device != pass.data_->device)
+    if (!layout.data_ || !layout.data_->info || layout.data_->device != pass.data_.owner()->device)
         throw std::invalid_argument("Pipeline requires initialized layout and pass on the same device");
     const auto& outputs = pass.description().subpasses[subpass];
     if (layout.data_->info->color_blend.attachmentCount != outputs.colors.size())

@@ -61,6 +61,10 @@ add_library(VSL STATIC
         VSL/src/private/VSL/operation/submission_ops.hpp
         VSL/src/operation/image_ops.cpp
         VSL/src/operation/descriptor_ops.cpp
+        VSL/src/operation/shader_ops.cpp
+        VSL/src/operation/render_pass_ops.cpp
+        VSL/src/private/VSL/operation/render_pass_ops.hpp
+        VSL/src/private/VSL/operation/shader_ops.hpp
         VSL/src/private/VSL/operation/descriptor_ops.hpp
         VSL/src/private/VSL/operation/image_ops.hpp
         VSL/src/vulkan/swapchain.cpp

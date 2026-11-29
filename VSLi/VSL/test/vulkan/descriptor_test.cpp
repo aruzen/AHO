@@ -67,10 +67,10 @@ namespace {
     TEST_F(DescriptorOwnershipVulkanIntegrationTest, ResourceKeepsItsLayoutUntilTheLastAliasIsReleased) {
         vsl::GraphicResourceManager manager(device);
         vsl::GraphicResource retained;
-        std::weak_ptr<vsl::impl::ResourceBindingLayoutImpl> weak_layout;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak_layout;
         {
             vsl::graphic_resource::BindingLayout layout(device, vsl::graphic_resource::Type::STORAGE_BUFFER, vsl::ShaderFlag::COMPUTE);
-            weak_layout = layout.data_;
+            weak_layout = layout.data_.owner();
             auto [pool, allocated] = manager.make(std::vector{layout});
             retained = allocated.front();
         }
@@ -131,15 +131,12 @@ namespace {
     TEST_F(DescriptorVulkanIntegrationTest, SingleBindingConstructorsRetainDeviceOwner) {
         using namespace vsl::graphic_resource;
         BindingLayout explicit_binding(device, 2, Type::UNIFORM_BUFFER, vsl::ShaderFlag::VERTEX, 1);
-        const bool had_owner = static_cast<bool>(explicit_binding.data_->device);
-        explicit_binding.data_->device = device.data_; // Ensure safe test-only destruction (I13).
-        EXPECT_TRUE(had_owner);
+        // 親Deviceは所有単位のheaderが保持する。
+        EXPECT_EQ(explicit_binding.data_.owner()->device, device.data_);
         EXPECT_EQ(explicit_binding.get_binding_points(),
                   (std::vector<BindingPoint>{{2, Type::UNIFORM_BUFFER, vsl::ShaderFlag::VERTEX, 1}}));
         BindingLayout automatic(device, Type::UNIFORM_BUFFER, vsl::ShaderFlag::VERTEX);
-        const bool automatic_owner = static_cast<bool>(automatic.data_->device);
-        automatic.data_->device = device.data_;
-        EXPECT_TRUE(automatic_owner);
+        EXPECT_EQ(automatic.data_.owner()->device, device.data_);
         EXPECT_EQ(automatic.get_binding_points().front().binding, 0u);
         EXPECT_EQ(automatic.data_->layout_bindings.front().binding, 0u);
     }
@@ -147,10 +144,7 @@ namespace {
         using namespace vsl::graphic_resource;
         for (const auto sentinel : {std::size_t{UINT32_MAX}, std::size_t(-1)}) {
             BindingLayout automatic(device, sentinel, Type::STORAGE_BUFFER, vsl::ShaderFlag::COMPUTE, 3);
-            const auto original_owner = automatic.data_->device;
-            if (!original_owner)
-                automatic.data_->device = device.data_;
-            EXPECT_EQ(original_owner, device.data_);
+            EXPECT_EQ(automatic.data_.owner()->device, device.data_);
             ASSERT_EQ(automatic.data_->layout_bindings.size(), 1u);
             EXPECT_EQ(automatic.data_->layout_bindings[0].binding, 0u);
             EXPECT_EQ(automatic.get_binding_points(),
@@ -446,7 +440,7 @@ namespace {
         ExpectSequence(execute(149), 149);
     }
     TEST_F(DescriptorVulkanIntegrationTest, ExplicitBufferTypeWorksWithoutLayoutMetadataWhileInferenceReportsTheMissingLayout) {
-        resource.data_->layout.reset();
+        resource.data_->layout = {};
         try {
             resource.update(&*output);
             FAIL() << "Inferring the descriptor type requires layout metadata";
@@ -454,5 +448,15 @@ namespace {
             EXPECT_NE(error.reason.find("Layout"), std::string::npos);
         }
         EXPECT_NO_THROW(resource.update(&*output, 0, vsl::graphic_resource::Type::STORAGE_BUFFER));
+    }
+
+    TEST_F(DescriptorVulkanIntegrationTest, PlacedLayoutsRequireAnOwnerWithADevice) {
+        using namespace vsl::graphic_resource;
+        const BindingLayout direct(device, {{0, Type::UNIFORM_BUFFER, vsl::ShaderFlag::COMPUTE}});
+        EXPECT_NO_THROW(BindingLayout{direct.data_});
+        // 実体とhandleが有効でも、ownerがなければ確保時にDeviceを解決できないため拒否する。
+        EXPECT_THROW(BindingLayout(vsl::impl::BindingLayoutRef(*direct.data_, {})), std::invalid_argument);
+        EXPECT_THROW(BindingLayout(vsl::impl::BindingLayoutRef(*direct.data_, std::make_shared<vsl::impl::ResourceHeader>())), std::invalid_argument);
+        EXPECT_THROW(BindingLayout(vsl::impl::BindingLayoutRef{}), std::invalid_argument);
     }
 } // namespace

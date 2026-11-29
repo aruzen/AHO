@@ -87,10 +87,10 @@ namespace {
     }
     TEST_F(PipelineLayoutVulkanIntegrationTest, CopyOwnsDescriptorLayoutsAndPushConstantRanges) {
         std::optional<vsl::PipelineLayout> copied;
-        std::weak_ptr<vsl::impl::ResourceBindingLayoutImpl> weak_binding;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak_binding;
         {
             vsl::graphic_resource::BindingLayout binding(device, vsl::graphic_resource::Type::STORAGE_BUFFER, vsl::ShaderFlag::COMPUTE);
-            weak_binding = binding.data_;
+            weak_binding = binding.data_.owner();
             namespace pl = vsl::pipeline_layout;
             vsl::PipelineLayout original(device, pl::ResourceBinding{{binding}},
                                          pl::PushConstants(vsl::ShaderFlag::COMPUTE, {{vsl::ShaderFlag::COMPUTE, 0, 4}}));

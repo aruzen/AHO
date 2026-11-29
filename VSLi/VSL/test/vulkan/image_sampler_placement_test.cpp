@@ -1,11 +1,15 @@
 #include "support/vulkan_fixture.hpp"
 #include <VSL/lifetime/resource_arena.hpp>
+#include <VSL/operation/descriptor_ops.hpp>
+#include <VSL/vulkan/descriptor.hpp>
+#include <VSL/vulkan/descriptor_set_manager.hpp>
 #include <VSL/operation/image_ops.hpp>
 #include <VSL/storage/layout.hpp>
 #include <VSL/vulkan/image.hpp>
 #include <VSL/vulkan/sampler.hpp>
 
 #include <array>
+#include <optional>
 
 namespace {
     namespace lifetime = vsl::lifetime;
@@ -83,6 +87,43 @@ namespace {
         // 一つの実体への参照が残る間は、arena全体を保持する。
         EXPECT_FALSE(owner.expired());
         kept = {};
+        EXPECT_TRUE(owner.expired());
+    }
+
+    TEST_F(ImageSamplerPlacementVulkanIntegrationTest, DescriptorSetsKeepTheArenaOfTheirLayoutAndBindingsAlive) {
+        using vsl::graphic_resource::Type;
+        const auto layout = storage::plan_layout(std::array{storage::footprint_of<vsl::impl::ResourceBindingLayoutImpl>(), storage::footprint_of<vsl::impl::ImageImpl>(),
+                                                            storage::footprint_of<vsl::impl::SamplerImpl>()});
+        ASSERT_TRUE(layout);
+        std::weak_ptr<vsl::impl::ResourceHeader> owner;
+        vsl::GraphicResourceManager manager(device);
+        std::optional<vsl::graphic_resource::Resource> set;
+        {
+            auto builder = lifetime::ArenaBuilder::Create(device.data_, layout->slots);
+            ASSERT_TRUE(builder);
+            std::vector<vk::DescriptorSetLayoutBinding> bindings{
+                {.binding = 0, .descriptorType = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = 1, .stageFlags = vk::ShaderStageFlagBits::eFragment}};
+            const vsl::impl::ImageRequest image_request{.usage = vsl::ImageType::SAMPLED, .properties = vsl::MemoryProperty::DEVICE_LOCAL, .width = 1, .height = 1, .format = vk::Format::eR8G8B8A8Unorm};
+            ASSERT_TRUE((builder->emplace<vsl::impl::ResourceBindingLayoutImpl, vsl::operation::BindingLayoutRecipe>(0, std::move(bindings))));
+            ASSERT_TRUE((builder->emplace<vsl::impl::ImageImpl, vsl::operation::ImageRecipe>(1, image_request)));
+            ASSERT_TRUE((builder->emplace<vsl::impl::SamplerImpl, vsl::operation::SamplerRecipe>(2, vsl::impl::SamplerRequest{vsl::SamplingMode::NEAREST})));
+            auto arena = std::move(*builder).publish();
+            ASSERT_TRUE(arena);
+            const auto block = arena->block(layout->slots);
+            ASSERT_TRUE(block);
+            owner = arena->owner();
+            const vsl::graphic_resource::BindingLayout binding_layout(
+                vsl::impl::BindingLayoutRef(block->at<vsl::impl::ResourceBindingLayoutImpl>(layout->slots[0].offset), arena->owner()));
+            vsl::ImageAccessor image{vsl::impl::ImageRef(block->at<vsl::impl::ImageImpl>(layout->slots[1].offset), arena->owner())};
+            const vsl::SamplerAccessor sampler{vsl::impl::SamplerRef(block->at<vsl::impl::SamplerImpl>(layout->slots[2].offset), arena->owner())};
+            auto [pools, resources] = manager.allocate({binding_layout});
+            ASSERT_EQ(resources.size(), 1u);
+            set = resources.front();
+            set->update(image, sampler, 0, Type::COMBINED_IMAGE_SAMPLER);
+        }
+        // descriptor setは別の所有単位で、layoutとbindingのarenaを強い参照で保持する。
+        EXPECT_FALSE(owner.expired());
+        set.reset();
         EXPECT_TRUE(owner.expired());
     }
 } // namespace

@@ -193,7 +193,7 @@ namespace VSL_NAMESPACE::impl {
     struct CreateInfo {
         std::vector<vk::PipelineShaderStageCreateInfo> shader_stages;
         std::vector<std::shared_ptr<ShaderImpl>> shaders;
-        std::vector<std::shared_ptr<ResourceBindingLayoutImpl>> binding_layouts;
+        std::vector<BindingLayoutRef> binding_layouts;
         vk::PipelineDynamicStateCreateInfo dynamic_state;
         vk::PipelineLayoutCreateInfo pipeline_layout;
         vk::PipelineVertexInputStateCreateInfo vertex_input;
@@ -327,13 +327,14 @@ namespace VSL_NAMESPACE::impl {
         ResourceUseState use;
     };
 
+    // descriptor set layoutの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
     struct ResourceBindingLayoutImpl {
-        std::shared_ptr<LogicalDeviceImpl> device;
+        explicit ResourceBindingLayoutImpl(std::vector<vk::DescriptorSetLayoutBinding> bindings) noexcept : layout_bindings(std::move(bindings)) {}
+        ResourceBindingLayoutImpl(const ResourceBindingLayoutImpl&) = delete;
+        ResourceBindingLayoutImpl& operator=(const ResourceBindingLayoutImpl&) = delete;
 
         std::vector<vk::DescriptorSetLayoutBinding> layout_bindings;
         vk::DescriptorSetLayout layout;
-
-        ~ResourceBindingLayoutImpl();
     };
 
     struct GraphicResourceManagerIdentity {
@@ -362,7 +363,7 @@ namespace VSL_NAMESPACE::impl {
 
     struct GraphicResourceImpl {
         std::shared_ptr<impl::GraphicResourcePoolImpl> pool;
-        std::shared_ptr<impl::ResourceBindingLayoutImpl> layout;
+        BindingLayoutRef layout;
 
         vk::DescriptorSet descriptor_set;
         std::map<std::uint32_t, std::vector<std::shared_ptr<void>>> bindings;

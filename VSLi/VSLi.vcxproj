@@ -71,6 +71,11 @@
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <Import Project="..\Windows.props" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(VSL_HOME)\src\private</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
@@ -140,6 +145,7 @@
     <ClInclude Include="VSL\include\VSL\vulkan\commands\copy_buffer.hpp" />
     <ClCompile Include="VSL\src\vulkan\commands\image_upload.cpp" />
     <ClCompile Include="VSL\src\vulkan\commands\copy_buffer.cpp" />
+    <ClInclude Include="VSL\src\private\VSL\operation\buffer_ops.hpp" />
     <ClInclude Include="VSL\include\VSL\concepts.hpp" />
     <ClInclude Include="VSL\include\VSL\consteval_string.hpp" />
     <ClInclude Include="VSL\include\VSL\define.hpp" />
@@ -239,6 +245,7 @@
     <ClCompile Include="VSL\src\utils\typed_block_validation.cpp" />
     <ClCompile Include="VSL\src\utils\string.cpp" />
     <ClCompile Include="VSL\src\vulkan\buffer.cpp" />
+    <ClCompile Include="VSL\src\operation\buffer_ops.cpp" />
     <ClCompile Include="VSL\src\vulkan\command.cpp" />
     <ClCompile Include="VSL\src\vulkan\resource_use.cpp" />
     <ClCompile Include="VSL\src\utils\typed_buffer_view.cpp" />

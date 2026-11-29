@@ -4,6 +4,7 @@
 #include <VSL/vulkan/buffer_and_image_accessor.hpp>
 #include <VSL/vulkan/phase.hpp>
 #include <VSL/vulkan/commands/copy_image_to_buffer.hpp>
+#include <VSL/operation/buffer_ops.hpp>
 
 #include <source_location>
 #include <stdexcept>
@@ -121,19 +122,12 @@ void VSL_NAMESPACE::BufferAccessor::LocalBufferHolder::synchronize(std::size_t b
     if (relative_offset > size || bytes > size - relative_offset ||
         offset > _owner->requirement_size || size > _owner->requirement_size - offset)
         throw std::out_of_range("Buffer mapping range");
-    if (!bytes || contain(_owner->properties, MemoryProperty::HOST_COHERENT))
-        return;
-    const auto atom = _owner->atom_size;
+    const auto device = _owner->device->device;
     const vk::DeviceSize first = offset + relative_offset;
-    const vk::DeviceSize begin = first - first % atom;
-    const vk::DeviceSize end = first + bytes;
-    const auto padding = (atom - end % atom) % atom;
-    const auto length = _owner->allocated_size - end < padding ? VK_WHOLE_SIZE : end + padding - begin;
-    const vk::MappedMemoryRange range{.memory = _owner->device_mem, .offset = begin, .size = length};
     if (flush)
-        _owner->device->device.flushMappedMemoryRanges(range);
+        operation::flush_buffer(device, *_owner, first, bytes);
     else
-        _owner->device->device.invalidateMappedMemoryRanges(range);
+        operation::invalidate_buffer(device, *_owner, first, bytes);
 }
 
 void VSL_NAMESPACE::BufferAccessor::LocalBufferHolder::flush(std::size_t bytes, std::size_t offset) const {
@@ -167,41 +161,8 @@ VSL_NAMESPACE::BufferAccessor::MakeBuffer(LogicalDeviceAccessor device, size_t s
         throw std::invalid_argument("Buffer requires a device, positive size and usage");
     auto data = std::make_shared<impl::BufferImpl>();
     data->device = device.data_;
-    data->usage = mem_type;
-    data->requirement_size = size;
-    vk::BufferCreateInfo info{.size = size, .usage = vk::BufferUsageFlags{static_cast<unsigned int>(mem_type)}, .sharingMode = static_cast<vk::SharingMode>(sharing_mode)};
-    const std::uint32_t families[] = {device.data_->graphics_family, device.data_->present_family};
-    if (sharing_mode == SharingMode::CONCURRENT) {
-        if (families[0] == families[1])
-            info.sharingMode = vk::SharingMode::eExclusive;
-        else {
-            info.queueFamilyIndexCount = 2;
-            info.pQueueFamilyIndices = families;
-        }
-    }
-    data->buffer = data->device->device.createBuffer(info);
-    const auto requirements = data->device->device.getBufferMemoryRequirements(data->buffer);
-    const auto properties = device.data_->parent_device->device.getMemoryProperties();
-    const auto required = vk::MemoryPropertyFlags{static_cast<unsigned int>(mem_property)};
-    std::optional<std::uint32_t> selected;
-    for (std::uint32_t i = 0; i < properties.memoryTypeCount; ++i) {
-        const auto flags = properties.memoryTypes[i].propertyFlags;
-        if (!(requirements.memoryTypeBits & (1u << i)) || (flags & required) != required)
-            continue;
-        if (!selected)
-            selected = i;
-        if (contain(mem_property, MemoryProperty::HOST_VISIBLE) && (flags & vk::MemoryPropertyFlagBits::eHostCoherent)) {
-            selected = i;
-            break;
-        }
-    }
-    if (!selected)
-        throw exceptions::RuntimeException("MemoryTypeNotFound", "No memory type satisfies the buffer requirements");
-    data->properties = static_cast<MemoryProperty>(static_cast<unsigned int>(properties.memoryTypes[*selected].propertyFlags));
-    data->allocated_size = requirements.size;
-    data->atom_size = device.data_->parent_device->device.getProperties().limits.nonCoherentAtomSize;
-    data->device_mem = data->device->device.allocateMemory({.allocationSize = requirements.size, .memoryTypeIndex = *selected});
-    data->device->device.bindBufferMemory(data->buffer, data->device_mem, 0);
+    // 作成途中の例外では、作成済みのhandleをdataの破棄で回収する。
+    operation::initialize_buffer(*data, *device.data_, size, mem_type, mem_property, sharing_mode);
     return data;
 }
 
@@ -223,9 +184,8 @@ VSL_NAMESPACE::BufferAccessor::LocalBufferHolder VSL_NAMESPACE::BufferAccessor::
     const auto length = bytes.value_or(storage->requirement_size - offset);
     if (length > storage->requirement_size - offset)
         throw exceptions::RuntimeException("buffer", "mapped range is outside requested storage");
-    if (!storage->mapped)
-        storage->mapped = storage->device->device.mapMemory(storage->device_mem, 0, VK_WHOLE_SIZE);
-    LocalBufferHolder holder(buffer, length, offset, static_cast<std::byte*>(storage->mapped) + offset);
+    const auto mapped = operation::map_buffer(storage->device->device, *storage);
+    LocalBufferHolder holder(buffer, length, offset, mapped + offset);
     holder.invalidate(length);
     return holder;
 }
@@ -245,10 +205,7 @@ bool VSL_NAMESPACE::BufferAccessor::LocalBufferHolder::copy_by_buffer(CommandMan
 }
 
 VSL_NAMESPACE::impl::BufferImpl::~BufferImpl() {
-    if (mapped)
-        device->device.unmapMemory(device_mem);
-    device->device.destroyBuffer(buffer);
-    device->device.freeMemory(device_mem);
+    operation::destroy_buffer(device->device, *this);
 }
 
 VSL_NAMESPACE::BufferAccessor::LocalBufferHolder::~LocalBufferHolder() = default;

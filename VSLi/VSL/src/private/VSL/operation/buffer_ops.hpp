@@ -1,0 +1,30 @@
+#pragma once
+#include <VSL/vulkan/_pimpls.hpp>
+
+#include <cstddef>
+
+// 公開facadeと寿命管理から独立したBufferのnative操作。
+// 親ownerはたどらず、引数で渡したDeviceを使う。引数の検査・親の設定・資源保持は呼び出し側で行う。
+namespace VSL_NAMESPACE::operation {
+    // native Buffer・device memoryを作成して結合する。
+    // 例外時は作成済みのhandleをtargetに残し、所有側の破棄で回収する。
+    void initialize_buffer(impl::BufferImpl& target, impl::LogicalDeviceImpl& device, std::size_t size,
+                           MemoryType mem_type, MemoryProperty mem_property, SharingMode sharing_mode);
+    // mapを解除し、native Buffer・device memoryを破棄してhandleを空にする。
+    void destroy_buffer(vk::Device device, impl::BufferImpl& target) noexcept;
+
+    // device memory全体を初回だけmapし、その先頭を返す。
+    std::byte* map_buffer(vk::Device device, impl::BufferImpl& target);
+    // map済みの[offset, offset + bytes)をnonCoherentAtomSizeの境界へ広げて同期する。
+    // 範囲は呼び出し側で検査する。サイズ0とcoherentなメモリでは何もしない。
+    void flush_buffer(vk::Device device, const impl::BufferImpl& target, vk::DeviceSize offset, vk::DeviceSize bytes);
+    void invalidate_buffer(vk::Device device, const impl::BufferImpl& target, vk::DeviceSize offset, vk::DeviceSize bytes);
+
+    // Buffer間コピーの用途・範囲・重なり・host readを検査する。
+    // native handleの有無とDeviceの一致は呼び出し側で検査する。
+    void validate_buffer_copy(const impl::BufferImpl& source, const impl::BufferImpl& destination, std::size_t bytes,
+                              std::size_t source_offset, std::size_t destination_offset, bool host_read);
+    // 検査済みのコピーを前後のbarrierとともに記録する。送信・資源保持は行わない。
+    void record_buffer_copy(vk::CommandBuffer command, const impl::BufferImpl& source, const impl::BufferImpl& destination,
+                            std::size_t bytes, std::size_t source_offset, std::size_t destination_offset, bool host_read);
+} // namespace VSL_NAMESPACE::operation

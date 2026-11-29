@@ -49,6 +49,8 @@ add_library(VSL STATIC
         VSL/src/vulkan/synchronize.cpp
         VSL/src/vulkan/shader.cpp
         VSL/src/vulkan/buffer.cpp
+        VSL/src/operation/buffer_ops.cpp
+        VSL/src/private/VSL/operation/buffer_ops.hpp
         VSL/src/vulkan/swapchain.cpp
         VSL/src/vulkan/commands/copy_image_to_buffer.cpp
         VSL/src/vulkan/commands/render_pass_end.cpp
@@ -163,6 +165,8 @@ aho_target_build_options(VSL)
 target_include_directories(VSL PUBLIC
         "$<BUILD_INTERFACE:${VSL_HOME}/include>"
         "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+# 内部のoperation等は製品VSLのビルドだけで参照し、公開・インストールしない。
+target_include_directories(VSL PRIVATE "${VSL_HOME}/src/private")
 target_link_libraries(VSL PUBLIC Vulkan::Vulkan PRIVATE glfw spirv-cross-core)
 
 if(APPLE)

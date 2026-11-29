@@ -152,7 +152,7 @@ namespace VSL_NAMESPACE::impl {
         // 記録中のcontext。
         std::shared_ptr<SubmissionWork> recording_submission;
         std::optional<std::uint32_t> acquired_image_index;
-        std::weak_ptr<SwapchainImpl> acquired_swapchain;
+        WeakResourceRef<SwapchainImpl> acquired_swapchain;
         bool recording = false;
         // Phaseが記録しているslot。recordingの間だけ有効。
         std::uint32_t recording_slot = 0;
@@ -169,8 +169,9 @@ namespace VSL_NAMESPACE::impl {
         vk::Queue graphics_queue, present_queue;
     };
 
+    // swapchainの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
+    // 作成元のSurfaceはDevice以外の親で、強い参照で保持する。
     struct SwapchainImpl {
-        std::shared_ptr<LogicalDeviceImpl> device;
         std::shared_ptr<SurfaceImpl> surface;
 
         vk::SurfaceFormatKHR surface_format;
@@ -184,8 +185,6 @@ namespace VSL_NAMESPACE::impl {
         vk::Format swap_chain_image_format;
         vk::Extent2D swap_chain_extent;
         std::vector<vk::UniqueSemaphore> presentation_semaphores;
-
-        ~SwapchainImpl();
     };
 
     struct CreateInfo {
@@ -262,7 +261,7 @@ namespace VSL_NAMESPACE::impl {
 
     // framebufferの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
     struct FrameBufferImpl {
-        std::shared_ptr<SwapchainImpl> swapchain;
+        SwapchainRef swapchain;
 
         std::vector<vk::Framebuffer> swap_chain_framebuffers;
         RenderPassRef render_pass;
@@ -390,7 +389,7 @@ namespace VSL_NAMESPACE::impl {
     // swapchainから借用するImage。native Imageは親Swapchainが所有し、実体はviewだけを作る。
     struct SwapchainImageRequest {
         vk::Image image;
-        std::shared_ptr<SwapchainImpl> swapchain;
+        SwapchainRef swapchain;
         ImageType usage = ImageType::NONE;
         std::uint32_t width = 0, height = 0;
         vk::Format format = vk::Format::eUndefined;
@@ -409,7 +408,7 @@ namespace VSL_NAMESPACE::impl {
         ImageImpl& operator=(const ImageImpl&) = delete;
 
         vk::Image image;
-        std::shared_ptr<SwapchainImpl> swapchain;
+        SwapchainRef swapchain;
         ImageType usage = ImageType::NONE;
         SampleCount samples = SampleCount::ONE;
         vk::ImageView view;

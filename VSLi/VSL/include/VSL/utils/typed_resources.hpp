@@ -3,6 +3,7 @@
 #include "typed_buffer_view.hpp"
 #include "../vulkan/descriptor_set_manager.hpp"
 #include "../vulkan/resource_use.hpp"
+#include "../vulkan/_pimpls.hpp"
 #include <algorithm>
 #include <concepts>
 #include <cstring>
@@ -63,6 +64,11 @@ namespace VSL_NAMESPACE::typed {
         static constexpr auto KIND = kind;
         TypedResourceBuffer(LogicalDeviceAccessor device, std::in_place_t, size_t count)
         requires(contain<property, MemoryProperty::HOST_VISIBLE>());
+        // 配置済みのBufferを受け取り、0で初期化する。storageはRequest(count)で作った実体であること。
+        TypedResourceBuffer(impl::BufferRef storage, size_t count)
+        requires(contain<property, MemoryProperty::HOST_VISIBLE>());
+        // count個のPayloadを置くBufferの生成要求。
+        static impl::BufferRequest Request(size_t count);
         TypedResourceBuffer(LogicalDeviceAccessor device, std::span<const Payload> values)
         requires(contain<property, MemoryProperty::HOST_VISIBLE>());
         TypedResourceBuffer(LogicalDeviceAccessor device, const Payload& value)
@@ -183,6 +189,21 @@ namespace VSL_NAMESPACE::typed {
         auto mapped = _buffer.data(bytes);
         std::memset(mapped.data, 0, bytes);
         _buffer.flush(mapped);
+    }
+    template<typename PayloadTag, graphic_resource::Type kind, MemoryProperty property>
+    TypedResourceBuffer<PayloadTag, kind, property>::TypedResourceBuffer(impl::BufferRef storage, size_t count)
+    requires(contain<property, MemoryProperty::HOST_VISIBLE>())
+        : _buffer(std::move(storage)), _count(count) {
+        const auto bytes = helper::checked_buffer_array_size<Payload>(count);
+        if (_buffer.requested_size() != bytes)
+            throw std::invalid_argument("Placed typed buffer size does not match its record count");
+        auto mapped = _buffer.data(bytes);
+        std::memset(mapped.data, 0, bytes);
+        _buffer.flush(mapped);
+    }
+    template<typename PayloadTag, graphic_resource::Type kind, MemoryProperty property>
+    impl::BufferRequest TypedResourceBuffer<PayloadTag, kind, property>::Request(size_t count) {
+        return {.size = helper::checked_buffer_array_size<Payload>(count), .usage = USAGE | MemoryType::TRANSFER_DESTINATION, .properties = property};
     }
     template<typename PayloadTag, graphic_resource::Type kind, MemoryProperty property>
     TypedResourceBuffer<PayloadTag, kind, property>::TypedResourceBuffer(LogicalDeviceAccessor device, std::span<const Payload> values)

@@ -15,6 +15,7 @@ add_library(VSL STATIC
         VSL/src/utils/typed_resources.cpp
         VSL/src/utils/typed_resource_bundle.cpp
         VSL/src/utils/typed_frame_resources.cpp
+        VSL/src/utils/typed_buffer_placement.cpp
         VSL/src/utils/typed_push_constants.cpp
         VSL/src/utils/typed_block_validation.cpp
         ./VSL/src/utils/string.cpp
@@ -94,6 +95,7 @@ add_library(VSL STATIC
         VSL/include/VSL/utils/typed_resource_bundle.hpp
         VSL/include/VSL/utils/typed_resource_bundle_detail.hpp
         VSL/include/VSL/utils/typed_frame_resources.hpp
+        VSL/include/VSL/utils/typed_buffer_placement.hpp
         VSL/include/VSL/utils/typed_descriptor_schema.hpp
         VSL/include/VSL/utils/typed_push_constants.hpp
         VSL/include/VSL/utils/typed_block_layout.hpp

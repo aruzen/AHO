@@ -232,6 +232,9 @@ namespace VSL_NAMESPACE {
         using BindingLayoutRef = ResourceRef<ResourceBindingLayoutImpl>;
         using ShaderRef = ResourceRef<ShaderImpl>;
         using RenderPassRef = ResourceRef<RenderPassImpl>;
+        using PipelineLayoutRef = ResourceRef<PipelineLayoutImpl>;
+        using PipelineRef = ResourceRef<PipelineImpl>;
+        using FrameBufferRef = ResourceRef<FrameBufferImpl>;
 
         template<class T>
         ResourceRef<T>& ResourceRef<T>::operator=(ResourceRef&& other) noexcept {

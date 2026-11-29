@@ -67,7 +67,7 @@ namespace VSL_NAMESPACE::typed::detail {
     }
 
     void inject_resource_schema(PipelineLayoutEditAccessor layout, std::span<const DescriptorRequirement> requirements, std::uint32_t set_count) {
-        const auto device = layout.data_->device;
+        const auto device = layout.data_.owner()->device;
         if (set_count > device->parent_device->device.getProperties().limits.maxBoundDescriptorSets)
             throw std::out_of_range("Typed descriptor set exceeds the device limit");
         std::vector<graphic_resource::BindingLayout> sets;
@@ -84,7 +84,7 @@ namespace VSL_NAMESPACE::typed::detail {
 
     void validate_resource_schema(PipelineLayoutAccessor layout, std::span<const DescriptorRequirement> requirements) {
         for (const auto& shader : layout.data_->info->shaders) {
-            if (shader.owner()->device != layout.data_->device)
+            if (shader.owner()->device != layout.data_.owner()->device)
                 throw std::invalid_argument("Typed shader/pipeline device mismatch");
             const auto stage = ShaderType(shader->shader_stage_create_info.stage);
             utils::SPIRVReflector reflection({}, std::span<const std::uint32_t>(shader->code), shader->name, stage);

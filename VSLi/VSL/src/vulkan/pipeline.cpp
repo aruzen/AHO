@@ -2,11 +2,24 @@
 #include <VSL/vulkan/render_pass.hpp>
 
 #include <VSL/vulkan/_pimpls.hpp>
+#include <VSL/lifetime/direct.hpp>
+#include <VSL/operation/pipeline_ops.hpp>
+
+namespace {
+    // 親Deviceを持つheaderと実体1つを1回の確保で作る。native pipelineは呼び出し側が作る。
+    VSL_NAMESPACE::impl::PipelineRef make_pipeline(std::shared_ptr<VSL_NAMESPACE::impl::LogicalDeviceImpl> device);
+
+    VSL_NAMESPACE::impl::PipelineRef make_pipeline(std::shared_ptr<VSL_NAMESPACE::impl::LogicalDeviceImpl> device) {
+        auto placed = VSL_NAMESPACE::lifetime::make_direct<VSL_NAMESPACE::impl::PipelineImpl, VSL_NAMESPACE::operation::PipelineRecipe>(
+            VSL_NAMESPACE::impl::ResourceHeader{std::move(device)});
+        return VSL_NAMESPACE::impl::PipelineRef(*placed.value, std::move(placed.owner));
+    }
+} // namespace
 
 VSL_NAMESPACE::GraphicsPipeline::GraphicsPipeline(VSL_NAMESPACE::PipelineLayoutAccessor layout, VSL_NAMESPACE::RenderPassAccessor pass, std::uint32_t subpass) {
     if (!pass.data_ || subpass >= pass.description().subpasses.size())
         throw std::out_of_range("Pipeline subpass index");
-    if (!layout.data_ || !layout.data_->info || layout.data_->device != pass.data_.owner()->device)
+    if (!layout.data_ || !layout.data_->info || layout.data_.owner()->device != pass.data_.owner()->device)
         throw std::invalid_argument("Pipeline requires initialized layout and pass on the same device");
     const auto& outputs = pass.description().subpasses[subpass];
     if (layout.data_->info->color_blend.attachmentCount != outputs.colors.size())
@@ -19,13 +32,12 @@ VSL_NAMESPACE::GraphicsPipeline::GraphicsPipeline(VSL_NAMESPACE::PipelineLayoutA
         layout.data_->info->multisample.rasterizationSamples != static_cast<vk::SampleCountFlagBits>(
                                                                     pass.description().attachments[outputs.depth_stencil->attachment].samples))
         throw std::invalid_argument("Pipeline depth sample count does not match subpass");
-    data_ = std::shared_ptr<impl::PipelineImpl>(new impl::PipelineImpl);
-    data_->device = layout.data_->device;
+    data_ = make_pipeline(layout.data_.owner()->device);
     data_->layout = layout.data_;
     data_->bind_point = vk::PipelineBindPoint::eGraphics;
 
     vk::PipelineCacheCreateInfo pipeline_info_cache;
-    auto cache = data_->device->device.createPipelineCacheUnique(pipeline_info_cache);
+    auto cache = data_.owner()->device->device.createPipelineCacheUnique(pipeline_info_cache);
 
     vk::GraphicsPipelineCreateInfo pipeline_info;
     pipeline_info.stageCount = (uint32_t)layout.data_->info->shader_stages.size();
@@ -49,7 +61,7 @@ VSL_NAMESPACE::GraphicsPipeline::GraphicsPipeline(VSL_NAMESPACE::PipelineLayoutA
     pipeline_info.basePipelineHandle = VK_NULL_HANDLE;
     pipeline_info.basePipelineIndex = -1;
 
-    const auto& result = data_->device->device.createGraphicsPipeline(*cache, pipeline_info);
+    const auto& result = data_.owner()->device->device.createGraphicsPipeline(*cache, pipeline_info);
     if (result.result != vk::Result::eSuccess) {
         loggingln(vk::to_string(result.result));
     }
@@ -57,7 +69,7 @@ VSL_NAMESPACE::GraphicsPipeline::GraphicsPipeline(VSL_NAMESPACE::PipelineLayoutA
 }
 
 void VSL_NAMESPACE::GraphicsPipeline::invoke(VSL_NAMESPACE::CommandPool pool, VSL_NAMESPACE::CommandBuffer buffer, VSL_NAMESPACE::CommandManager manager) {
-    buffer.retain(data_);
+    buffer.retain(data_.owner());
     buffer.data_->command_buffers[buffer.get_current_buffer_idx()].bindPipeline(vk::PipelineBindPoint::eGraphics,
                                                                                 data_->pipeline);
 }
@@ -67,27 +79,22 @@ VSL_NAMESPACE::ComputePipeline::ComputePipeline(VSL_NAMESPACE::PipelineLayoutAcc
         layout.data_->info->shader_stages.front().stage != vk::ShaderStageFlagBits::eCompute)
         throw std::invalid_argument("ComputePipeline requires exactly one compute shader");
 
-    data_ = std::shared_ptr<impl::PipelineImpl>(new impl::PipelineImpl);
-    data_->device = layout.data_->device;
+    data_ = make_pipeline(layout.data_.owner()->device);
     data_->layout = layout.data_;
     data_->bind_point = vk::PipelineBindPoint::eCompute;
 
     vk::PipelineCacheCreateInfo pipeline_info_cache;
-    auto cache = data_->device->device.createPipelineCacheUnique(pipeline_info_cache);
+    auto cache = data_.owner()->device->device.createPipelineCacheUnique(pipeline_info_cache);
 
     vk::ComputePipelineCreateInfo pipeline_info;
     pipeline_info.layout = layout.data_->pipeline_layout;
     pipeline_info.stage = layout.data_->info->shader_stages[0];
 
-    data_->pipeline = data_->device->device.createComputePipeline(*cache, pipeline_info).value;
+    data_->pipeline = data_.owner()->device->device.createComputePipeline(*cache, pipeline_info).value;
 }
 
 void VSL_NAMESPACE::ComputePipeline::invoke(VSL_NAMESPACE::CommandPool pool, VSL_NAMESPACE::CommandBuffer buffer, VSL_NAMESPACE::CommandManager manager) {
-    buffer.retain(data_);
+    buffer.retain(data_.owner());
     buffer.data_->command_buffers[buffer.get_current_buffer_idx()].bindPipeline(vk::PipelineBindPoint::eCompute,
                                                                                 data_->pipeline);
-}
-
-VSL_NAMESPACE::impl::PipelineImpl::~PipelineImpl() {
-    device->device.destroyPipeline(pipeline);
 }

@@ -32,7 +32,7 @@ namespace {
         auto copy = original.copy();
         EXPECT_NE(copy.data_->pipeline_layout, original.data_->pipeline_layout);
         EXPECT_NE(copy.data_->info, original.data_->info);
-        EXPECT_EQ(copy.data_->device, original.data_->device);
+        EXPECT_EQ(copy.data_.owner()->device, original.data_.owner()->device);
         auto shared = original;
         EXPECT_EQ(shared.data_, original.data_);
         const auto snapshot = copy.data_.get();

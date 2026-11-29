@@ -263,10 +263,11 @@ namespace vsl_test {
     }
 
     inline vsl::PipelineLayoutEditAccessor VulkanIntegrationTest::make_layout_state() {
-        auto data = std::make_shared<vsl::impl::PipelineLayoutImpl>();
-        data->device = device.data_;
-        data->info = std::make_shared<vsl::impl::CreateInfo>();
-        return {{std::move(data)}};
+        // native layoutを作る前の、編集可能な状態だけを作る。
+        struct EditState : vsl::PipelineLayoutEditAccessor {
+            explicit EditState(vsl::LogicalDeviceAccessor device) { init_start(std::move(device)); }
+        };
+        return EditState(device);
     }
 
     inline bool VulkanIntegrationTest::host_coherent_available() const {

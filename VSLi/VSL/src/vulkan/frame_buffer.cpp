@@ -1,22 +1,24 @@
 #include <VSL/vulkan/frame_buffer.hpp>
 #include <VSL/vulkan/_pimpls.hpp>
+#include <VSL/lifetime/direct.hpp>
+#include <VSL/operation/pipeline_ops.hpp>
 #include "image_format.hpp"
 #include <stdexcept>
 
 namespace VSL_NAMESPACE {
     namespace {
-        std::shared_ptr<impl::FrameBufferImpl> make_data(RenderPassAccessor pass, std::uint32_t width,
-                                                         std::uint32_t height, std::uint32_t layers) {
+        impl::FrameBufferRef make_data(RenderPassAccessor pass, std::uint32_t width, std::uint32_t height, std::uint32_t layers) {
             if (!pass.data_ || !width || !height || !layers)
                 throw std::invalid_argument("Invalid framebuffer pass/extent/layers");
-            auto data = std::make_shared<impl::FrameBufferImpl>();
-            data->device = pass.data_.owner()->device;
+            // 親Deviceを持つheaderと実体1つを1回の確保で作る。native framebufferはappendが作る。
+            auto placed = lifetime::make_direct<impl::FrameBufferImpl, operation::FrameBufferRecipe>(impl::ResourceHeader{pass.data_.owner()->device});
+            impl::FrameBufferRef data(*placed.value, std::move(placed.owner));
             data->render_pass = pass.data_;
             data->extent = vk::Extent2D{width, height};
             data->layers = layers;
             return data;
         }
-        void append(impl::FrameBufferImpl& target, const std::vector<ImageAccessor>& images) {
+        void append(impl::FrameBufferImpl& target, const impl::LogicalDeviceImpl* device, const std::vector<ImageAccessor>& images) {
             const auto& desc = *target.render_pass->description;
             if (images.size() != desc.attachments.size())
                 throw std::invalid_argument("Framebuffer attachment count mismatch");
@@ -25,7 +27,7 @@ namespace VSL_NAMESPACE {
             for (std::size_t i = 0; i < images.size(); ++i) {
                 const auto& image = images[i].data_;
                 const auto& a = desc.attachments[i];
-                if (!image || !image->view || image.owner()->device != target.device ||
+                if (!image || !image->view || image.owner()->device.get() != device ||
                     image->format != static_cast<vk::Format>(a.format.type()) || image->samples != a.samples ||
                     image->width < target.extent.width || image->height < target.extent.height ||
                     image->count < target.layers)
@@ -56,14 +58,14 @@ namespace VSL_NAMESPACE {
                                            .width = target.extent.width,
                                            .height = target.extent.height,
                                            .layers = target.layers};
-            target.swap_chain_framebuffers.push_back(target.device->device.createFramebuffer(info));
+            target.swap_chain_framebuffers.push_back(device->device.createFramebuffer(info));
             target.attachments.push_back(std::move(retained));
         }
     } // namespace
     FrameBuffer::FrameBuffer(RenderPassAccessor pass, std::uint32_t width, std::uint32_t height,
                              std::vector<ImageAccessor> images, std::uint32_t layers) {
         data_ = make_data(pass, width, height, layers);
-        append(*data_, images);
+        append(*data_, data_.owner()->device.get(), images);
     }
     FrameBuffer FrameBuffer::FromAttachments(RenderPassAccessor pass, std::uint32_t width, std::uint32_t height,
                                              std::vector<AttachmentImage> bindings, std::uint32_t layers) {
@@ -89,7 +91,7 @@ namespace VSL_NAMESPACE {
             make_data(pass, swapchain.data_->swap_chain_extent.width, swapchain.data_->swap_chain_extent.height, 1);
         data_->swapchain = swapchain.data_;
         for (auto image : swapchain.images)
-            append(*data_, {image});
+            append(*data_, data_.owner()->device.get(), {image});
     }
     FrameBuffer::FrameBuffer(SwapchainAccessor swapchain, IDPickingRenderPass pass) {
         if (!swapchain.data_ || swapchain.images.size() != pass.picking_buffer.size())
@@ -98,11 +100,6 @@ namespace VSL_NAMESPACE {
             make_data(pass, swapchain.data_->swap_chain_extent.width, swapchain.data_->swap_chain_extent.height, 1);
         data_->swapchain = swapchain.data_;
         for (std::size_t i = 0; i < swapchain.images.size(); ++i)
-            append(*data_, {swapchain.images[i], pass.picking_buffer[i]});
-    }
-    impl::FrameBufferImpl::~FrameBufferImpl() {
-        if (device)
-            for (auto fb : swap_chain_framebuffers)
-                device->device.destroyFramebuffer(fb);
+            append(*data_, data_.owner()->device.get(), {swapchain.images[i], pass.picking_buffer[i]});
     }
 } // namespace VSL_NAMESPACE

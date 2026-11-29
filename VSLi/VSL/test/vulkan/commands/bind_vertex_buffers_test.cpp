@@ -86,7 +86,7 @@ namespace {
     TEST_F(DrawResourceLifetimeVulkanIntegrationTest, DrawSurvivesDroppingBuffersAndPipelineBeforeSubmission) {
         configure_pipeline(true);
         std::weak_ptr<vsl::impl::ResourceHeader> weak_vertex, weak_color, weak_index;
-        std::weak_ptr<vsl::impl::PipelineImpl> weak_pipeline = pipeline->data_;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak_pipeline = pipeline->data_.owner();
         ExpectTriangleColor(render([&](auto& stream) {
             const std::array<float, 6> positions{-1, -1, 3, -1, -1, 3};
             const std::array<float, 9> colors{.25f, .5f, .75f, .25f, .5f, .75f, .25f, .5f, .75f};

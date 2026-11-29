@@ -1,5 +1,6 @@
 #include <VSL/vulkan/resource_use.hpp>
 #include <VSL/vulkan/_pimpls.hpp>
+#include "submission.hpp"
 #include <algorithm>
 #include <chrono>
 #include <stdexcept>
@@ -68,8 +69,12 @@ namespace VSL_NAMESPACE {
         const auto completion = buffer.completion();
         if (!completion || completion.status() != Completion::Status::PENDING)
             throw std::logic_error("Tracked resources require a recording phase");
-        if (owner)
-            completion.retain(owner);
+        // 所有単位はGPUの使用が終わった時点で回収する。同じcontrol blockは一度だけ保持する。
+        if (owner) {
+            impl::CompletionRetention retention(buffer, 1);
+            retention.add(owner);
+            retention.commit();
+        }
         if (state)
             state->mark_used(completion);
     }

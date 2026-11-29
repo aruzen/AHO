@@ -168,11 +168,18 @@ void VSL_NAMESPACE::BufferAccessor::LocalBufferHolder::write(std::span<const std
     flush(bytes.size(), relative_offset);
 }
 
+std::shared_ptr<VSL_NAMESPACE::ResourceUseState> VSL_NAMESPACE::impl::BufferRef::use_state() const {
+    // 状態は実体と同じ確保の中にあり、所有単位のcontrol blockを共有する。
+    if (!_impl)
+        return {};
+    return {_owner, &_impl->use};
+}
+
 VSL_NAMESPACE::impl::BufferRef
 VSL_NAMESPACE::BufferAccessor::MakeBuffer(LogicalDeviceAccessor device, size_t size, MemoryType mem_type,
                                           MemoryProperty mem_property, SharingMode sharing_mode) {
     operation::validate_buffer_request(device.data_.get(), size, mem_type);
-    const impl::BufferImpl request{.requirement_size = size, .usage = mem_type, .properties = mem_property, .sharing = sharing_mode};
+    const impl::BufferRequest request{.size = size, .usage = mem_type, .properties = mem_property, .sharing = sharing_mode};
     // 初期化途中の例外では、作成済みのnative資源を同じrecipeで回収してから再送出する。
     auto placed = lifetime::make_direct<impl::BufferImpl, operation::BufferRecipe>(impl::ResourceHeader{device.data_}, request);
     return impl::BufferRef(*placed.value, std::move(placed.owner));

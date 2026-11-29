@@ -58,7 +58,6 @@ namespace VSL_NAMESPACE::typed {
         using Storage = Buffer<USAGE | MemoryType::TRANSFER_DESTINATION, property>;
         Storage _buffer;
         size_t _count;
-        std::shared_ptr<ResourceUseState> _use = std::make_shared<ResourceUseState>();
 
     public:
         static constexpr auto KIND = kind;
@@ -78,7 +77,7 @@ namespace VSL_NAMESPACE::typed {
         TypedResourceBufferView<Payload_, kind> view(size_t first, size_t count) const;
         void copy(std::span<const Payload> values)
         requires(contain<property, MemoryProperty::HOST_VISIBLE>());
-        detail::DescriptorValue descriptor() const { return {_buffer.backend(), {}, {}, _count * sizeof(Payload), 0, {_use, _buffer.backend().owner()}}; }
+        detail::DescriptorValue descriptor() const { return {_buffer.backend(), {}, {}, _count * sizeof(Payload), 0, {_buffer.backend().use_state(), _buffer.backend().owner()}}; }
     };
     template<typename Payload, MemoryProperty property = MemoryProperty::HOST_VISIBLE | MemoryProperty::HOST_COHERENT>
     using TypedUniformBuffer = TypedResourceBuffer<Payload, graphic_resource::Type::UNIFORM_BUFFER, property>;
@@ -195,7 +194,7 @@ namespace VSL_NAMESPACE::typed {
     void TypedResourceBuffer<PayloadTag, kind, property>::copy(std::span<const Payload> values)
     requires(contain<property, MemoryProperty::HOST_VISIBLE>())
     {
-        _use->require_idle();
+        _buffer.backend().use_state()->require_idle();
         if (values.size() != _count)
             throw std::invalid_argument("Typed descriptor buffer update must preserve record count");
         if (!_buffer.copy(values.data(), values.size()))

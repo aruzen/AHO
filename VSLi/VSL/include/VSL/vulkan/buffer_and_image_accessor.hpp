@@ -18,6 +18,7 @@
 
 namespace VSL_NAMESPACE {
     struct CommandManager;
+    class ResourceUseState;
 
     enum class MemoryType : unsigned int {
         NONE = 0,
@@ -217,6 +218,8 @@ namespace VSL_NAMESPACE {
             // rvalueからは参照ではなく所有値を返す。
             const std::shared_ptr<ResourceHeader>& owner() const& noexcept { return _owner; }
             std::shared_ptr<ResourceHeader> owner() const&& noexcept { return _owner; }
+            // 物理世代の使用状態。所有単位のcontrol blockを共有するaliasing参照で、別の確保を行わない。空の参照では空。
+            std::shared_ptr<ResourceUseState> use_state() const;
             explicit operator bool() const noexcept { return _impl != nullptr; }
             bool operator==(const BufferRef& other) const noexcept { return _impl == other._impl; }
         };

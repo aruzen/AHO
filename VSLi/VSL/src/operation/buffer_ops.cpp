@@ -38,6 +38,19 @@ namespace VSL_NAMESPACE::operation {
         }
     } // namespace
 
+    void validate_buffer_request(const impl::LogicalDeviceImpl* device, std::size_t size, MemoryType mem_type) {
+        if (!device || !device->device || !size || mem_type == MemoryType::NONE)
+            throw std::invalid_argument("Buffer requires a device, positive size and usage");
+    }
+
+    void BufferRecipe::Initialize(impl::BufferImpl& value, impl::LogicalDeviceImpl& device) {
+        initialize_buffer(value, device, value.requirement_size, value.usage, value.properties, value.sharing);
+    }
+
+    void BufferRecipe::Finalize(impl::BufferImpl& value, impl::LogicalDeviceImpl& device) noexcept {
+        destroy_buffer(device.device, value);
+    }
+
     void initialize_buffer(impl::BufferImpl& target, impl::LogicalDeviceImpl& device, std::size_t size,
                            MemoryType mem_type, MemoryProperty mem_property, SharingMode sharing_mode) {
         target.usage = mem_type;

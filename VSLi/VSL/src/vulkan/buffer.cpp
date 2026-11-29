@@ -4,6 +4,7 @@
 #include <VSL/vulkan/buffer_and_image_accessor.hpp>
 #include <VSL/vulkan/phase.hpp>
 #include <VSL/vulkan/commands/copy_image_to_buffer.hpp>
+#include <VSL/lifetime/direct.hpp>
 #include <VSL/operation/buffer_ops.hpp>
 
 #include <source_location>
@@ -32,12 +33,12 @@ std::uint32_t VSL_NAMESPACE::impl::helper::find_memory_type(std::shared_ptr<VSL_
     throw VSL_NAMESPACE::exceptions::RuntimeException("MemoryTypeNotFound", "No compatible memory type satisfies the requested properties");
 }
 
-static bool copy_buffer(const std::shared_ptr<VSL_NAMESPACE::impl::BufferImpl>& destination, VSL_NAMESPACE::CommandManager command_manager,
+static bool copy_buffer(const VSL_NAMESPACE::impl::BufferRef& destination, VSL_NAMESPACE::CommandManager command_manager,
                         VSL_NAMESPACE::BufferAccessor* buf, std::size_t offset = 0, std::optional<std::size_t> size = std::nullopt) {
-    const auto source = buf ? buf->data_ : nullptr;
+    const auto source = buf ? buf->backend() : VSL_NAMESPACE::impl::BufferRef{};
     if (!source || !destination || !source->buffer || !destination->buffer ||
-        !source->device || source->device != destination->device || !command_manager.data_ ||
-        command_manager.data_->device != destination->device)
+        !source.owner()->device || source.owner()->device != destination.owner()->device || !command_manager.data_ ||
+        command_manager.data_->device != destination.owner()->device)
         throw std::invalid_argument("Buffer copy requires valid buffers and a command manager on the same device");
     if (!VSL_NAMESPACE::contain(source->usage, VSL_NAMESPACE::MemoryType::TRANSFER_SOURCE) ||
         !VSL_NAMESPACE::contain(destination->usage, VSL_NAMESPACE::MemoryType::TRANSFER_DESTINATION))
@@ -74,7 +75,7 @@ static bool copy_buffer(const std::shared_ptr<VSL_NAMESPACE::impl::BufferImpl>& 
 }
 
 bool VSL_NAMESPACE::BufferAccessor::copy_by_buffer(CommandManager manager, BufferAccessor* source) {
-    return copy_buffer(data_, std::move(manager), source);
+    return copy_buffer(_storage, std::move(manager), source);
 }
 
 bool VSL_NAMESPACE::BufferAccessor::copy_by_image(CommandManager manager, const VSL_NAMESPACE::ImageAccessor& image) {
@@ -84,25 +85,38 @@ bool VSL_NAMESPACE::BufferAccessor::copy_by_image(CommandManager manager, const 
 }
 
 size_t VSL_NAMESPACE::BufferAccessor::size() {
-    return data_->requirement_size;
+    return _storage->requirement_size;
 }
 
 std::size_t VSL_NAMESPACE::BufferAccessor::requested_size() const {
-    return data_ ? data_->requirement_size : 0;
+    return _storage ? _storage->requirement_size : 0;
 }
 
 VSL_NAMESPACE::LogicalDeviceAccessor VSL_NAMESPACE::BufferAccessor::get_device() const {
-    if (!data_ || !data_->device)
+    if (!_storage || !_storage.owner()->device)
         throw std::logic_error("Buffer is empty");
-    return LogicalDeviceAccessor{data_->device};
+    // headerのDeviceだけを複製し、所有単位への参照は渡さない。
+    return LogicalDeviceAccessor{_storage.owner()->device};
 }
 
 VSL_NAMESPACE::MemoryType VSL_NAMESPACE::BufferAccessor::get_usage() const {
-    return data_ ? data_->usage : MemoryType::NONE;
+    return _storage ? _storage->usage : MemoryType::NONE;
 }
 
 VSL_NAMESPACE::MemoryProperty VSL_NAMESPACE::BufferAccessor::get_memory_properties() const {
-    return data_ ? data_->properties : MemoryProperty::NONE;
+    return _storage ? _storage->properties : MemoryProperty::NONE;
+}
+
+VSL_NAMESPACE::BufferAccessor::LocalBufferHolder VSL_NAMESPACE::BufferAccessor::data(std::optional<size_t> size, size_t offset) {
+    if (!_storage)
+        throw std::logic_error("Buffer is empty");
+    return GetData(this, size, offset, _storage->usage, _storage->properties, _storage->sharing);
+}
+
+void VSL_NAMESPACE::BufferAccessor::flush(LocalBufferHolder& holder) {
+    if (!_storage)
+        throw std::logic_error("Buffer is empty");
+    FlushBuffer(holder, _storage->usage, _storage->properties, _storage->sharing);
 }
 
 void VSL_NAMESPACE::BufferAccessor::flush_copied(LocalBufferHolder& holder, std::size_t bytes) {
@@ -122,7 +136,7 @@ void VSL_NAMESPACE::BufferAccessor::LocalBufferHolder::synchronize(std::size_t b
     if (relative_offset > size || bytes > size - relative_offset ||
         offset > _owner->requirement_size || size > _owner->requirement_size - offset)
         throw std::out_of_range("Buffer mapping range");
-    const auto device = _owner->device->device;
+    const auto device = _owner.owner()->device->device;
     const vk::DeviceSize first = offset + relative_offset;
     if (flush)
         operation::flush_buffer(device, *_owner, first, bytes);
@@ -154,16 +168,14 @@ void VSL_NAMESPACE::BufferAccessor::LocalBufferHolder::write(std::span<const std
     flush(bytes.size(), relative_offset);
 }
 
-std::shared_ptr<VSL_NAMESPACE::impl::BufferImpl>
+VSL_NAMESPACE::impl::BufferRef
 VSL_NAMESPACE::BufferAccessor::MakeBuffer(LogicalDeviceAccessor device, size_t size, MemoryType mem_type,
                                           MemoryProperty mem_property, SharingMode sharing_mode) {
-    if (!device.data_ || !device.data_->device || !size || mem_type == MemoryType::NONE)
-        throw std::invalid_argument("Buffer requires a device, positive size and usage");
-    auto data = std::make_shared<impl::BufferImpl>();
-    data->device = device.data_;
-    // 作成途中の例外では、作成済みのhandleをdataの破棄で回収する。
-    operation::initialize_buffer(*data, *device.data_, size, mem_type, mem_property, sharing_mode);
-    return data;
+    operation::validate_buffer_request(device.data_.get(), size, mem_type);
+    const impl::BufferImpl request{.requirement_size = size, .usage = mem_type, .properties = mem_property, .sharing = sharing_mode};
+    // 初期化途中の例外では、作成済みのnative資源を同じrecipeで回収してから再送出する。
+    auto placed = lifetime::make_direct<impl::BufferImpl, operation::BufferRecipe>(impl::ResourceHeader{device.data_}, request);
+    return impl::BufferRef(*placed.value, std::move(placed.owner));
 }
 
 void VSL_NAMESPACE::BufferAccessor::FlushBuffer(LocalBufferHolder& holder, MemoryType, MemoryProperty mem_property, SharingMode) {
@@ -176,15 +188,15 @@ VSL_NAMESPACE::BufferAccessor::LocalBufferHolder VSL_NAMESPACE::BufferAccessor::
     BufferAccessor* buffer, std::optional<size_t> bytes, size_t offset, MemoryType, MemoryProperty mem_property, SharingMode) {
     if (!contain(mem_property, MemoryProperty::HOST_VISIBLE))
         throw exceptions::MemoryNotHostVisibleException(std::source_location::current());
-    if (!buffer || !buffer->data_)
+    if (!buffer || !buffer->_storage)
         throw std::logic_error("Buffer is empty");
-    const auto& storage = buffer->data_;
+    const auto& storage = buffer->_storage;
     if (offset > storage->requirement_size)
         throw exceptions::RuntimeException("buffer", "mapped offset is outside requested storage");
     const auto length = bytes.value_or(storage->requirement_size - offset);
     if (length > storage->requirement_size - offset)
         throw exceptions::RuntimeException("buffer", "mapped range is outside requested storage");
-    const auto mapped = operation::map_buffer(storage->device->device, *storage);
+    const auto mapped = operation::map_buffer(storage.owner()->device->device, *storage);
     LocalBufferHolder holder(buffer, length, offset, mapped + offset);
     holder.invalidate(length);
     return holder;
@@ -204,10 +216,6 @@ bool VSL_NAMESPACE::BufferAccessor::LocalBufferHolder::copy_by_buffer(CommandMan
     return copy_buffer(_owner, std::move(manager), buffer, offset, size);
 }
 
-VSL_NAMESPACE::impl::BufferImpl::~BufferImpl() {
-    operation::destroy_buffer(device->device, *this);
-}
-
 VSL_NAMESPACE::BufferAccessor::LocalBufferHolder::~LocalBufferHolder() = default;
 
 VSL_NAMESPACE::BufferAccessor::LocalBufferHolder::LocalBufferHolder(LocalBufferHolder&& other)
@@ -215,7 +223,7 @@ VSL_NAMESPACE::BufferAccessor::LocalBufferHolder::LocalBufferHolder(LocalBufferH
       data(std::exchange(other.data, nullptr)), _owner(std::move(other._owner)) {}
 
 VSL_NAMESPACE::BufferAccessor::LocalBufferHolder::LocalBufferHolder(BufferAccessor* parent, std::size_t size, std::size_t offset, void* data)
-    : parent(parent), size(size), offset(offset), data(data), _owner(parent ? parent->data_ : nullptr) {}
+    : parent(parent), size(size), offset(offset), data(data), _owner(parent ? parent->_storage : impl::BufferRef{}) {}
 
 bool VSL_NAMESPACE::helper::copy_with_shift_offset(void* data, size_t max_size, size_t& offset) {
     return true;

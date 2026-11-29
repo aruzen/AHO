@@ -13,11 +13,11 @@
 
 namespace {
     VSL_NAMESPACE::command::ImageCopyInfo describe_upload(
-        const VSL_NAMESPACE::ImageAccessor& image, const std::shared_ptr<VSL_NAMESPACE::impl::BufferImpl>& source,
+        const VSL_NAMESPACE::ImageAccessor& image, const VSL_NAMESPACE::impl::BufferRef& source,
         VSL_NAMESPACE::ImageLayout layout, VSL_NAMESPACE::ImageRegion region, std::size_t offset) {
         const auto& destination = image.data_;
         if (!source || !source->buffer || !destination || !destination->image || !destination->device ||
-            source->device != destination->device)
+            source.owner()->device != destination->device)
             throw std::invalid_argument("Image upload requires valid resources on the same device");
         if (!VSL_NAMESPACE::contain(source->usage, VSL_NAMESPACE::MemoryType::TRANSFER_SOURCE) ||
             !VSL_NAMESPACE::contain(destination->usage, VSL_NAMESPACE::ImageType::TRANSFER_DST))
@@ -60,11 +60,11 @@ namespace {
             throw std::invalid_argument("Image upload requires commands on the same device");
     }
 
-    void record_upload(const VSL_NAMESPACE::ImageAccessor& image, const std::shared_ptr<VSL_NAMESPACE::impl::BufferImpl>& source,
+    void record_upload(const VSL_NAMESPACE::ImageAccessor& image, const VSL_NAMESPACE::impl::BufferRef& source,
                        VSL_NAMESPACE::ImageLayout layout, const VSL_NAMESPACE::command::ImageCopyInfo& info,
                        std::size_t offset, VSL_NAMESPACE::CommandBuffer buffer) {
         buffer.retain(image.data_);
-        buffer.retain(source);
+        buffer.retain(source.owner());
         vk::BufferImageCopy region;
         region.bufferOffset = offset;
         region.bufferRowLength = 0;
@@ -86,7 +86,7 @@ VSL_NAMESPACE::command::CopyBufferToImage::CopyBufferToImage(VSL_NAMESPACE::Imag
 VSL_NAMESPACE::command::CopyBufferToImage::CopyBufferToImage(ImageAccessor image, BufferAccessor* buffer,
                                                              ImageLayout layout, ImageRegion region, std::size_t offset)
     : layout(layout), image(std::move(image)), buffer(buffer), region(region), offset(offset),
-      _source(buffer ? buffer->data_ : nullptr) {}
+      _source(buffer ? buffer->backend() : impl::BufferRef{}) {}
 
 VSL_NAMESPACE::command::ImageCopyInfo VSL_NAMESPACE::command::CopyBufferToImage::description() const {
     return describe_upload(image, _source, layout, region, offset);
@@ -101,7 +101,7 @@ void VSL_NAMESPACE::command::CopyBufferToImage::invoke(
 
 VSL_NAMESPACE::command::CopyBufferToArrayImage::CopyBufferToArrayImage(VSL_NAMESPACE::ImageAccessor image, VSL_NAMESPACE::BufferAccessor* buffer,
                                                                        VSL_NAMESPACE::ImageLayout layout, std::uint32_t target_idx)
-    : image(std::move(image)), buffer(buffer), layout(layout), target_idx(target_idx), _source(buffer ? buffer->data_ : nullptr) {}
+    : image(std::move(image)), buffer(buffer), layout(layout), target_idx(target_idx), _source(buffer ? buffer->backend() : impl::BufferRef{}) {}
 
 void VSL_NAMESPACE::command::CopyBufferToArrayImage::invoke(
     VSL_NAMESPACE::CommandPool pool, VSL_NAMESPACE::CommandBuffer buffer, VSL_NAMESPACE::CommandManager manager) {

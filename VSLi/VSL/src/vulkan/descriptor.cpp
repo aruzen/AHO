@@ -195,9 +195,10 @@ VSL_NAMESPACE::graphic_resource::Pool VSL_NAMESPACE::graphic_resource::Resource:
 void VSL_NAMESPACE::graphic_resource::Resource::update(VSL_NAMESPACE::BufferAccessor* buffer, size_t binding, std::optional<Type> type,
                                                        size_t offset, std::optional<size_t> size) {
     validate_resource(data_);
-    if (!buffer || !buffer->data_ || buffer->data_->device != data_->pool->device)
+    if (!buffer || !buffer->backend() || buffer->backend().owner()->device != data_->pool->device)
         throw std::invalid_argument("Descriptor buffer device mismatch");
-    const auto buffer_size = buffer->data_->requirement_size;
+    const auto storage = buffer->backend();
+    const auto buffer_size = storage->requirement_size;
     if (offset >= buffer_size)
         throw VSL_NAMESPACE::exceptions::RuntimeException("BufferRange", "Buffer descriptor range starts outside the buffer");
     const vk::DeviceSize range = size ? *size : buffer_size - offset;
@@ -205,7 +206,7 @@ void VSL_NAMESPACE::graphic_resource::Resource::update(VSL_NAMESPACE::BufferAcce
         throw VSL_NAMESPACE::exceptions::RuntimeException("BufferRange", "Buffer descriptor range is empty or exceeds the buffer");
 
     vk::DescriptorBufferInfo buffer_info;
-    buffer_info.buffer = buffer->data_->buffer;
+    buffer_info.buffer = storage->buffer;
     buffer_info.offset = offset;
     buffer_info.range = range;
 
@@ -231,7 +232,7 @@ void VSL_NAMESPACE::graphic_resource::Resource::update(VSL_NAMESPACE::BufferAcce
     descriptor_write.pImageInfo = nullptr;       // Optional
     descriptor_write.pTexelBufferView = nullptr; // Optional
 
-    auto owners = std::vector<std::shared_ptr<void>>{buffer->data_};
+    auto owners = std::vector<std::shared_ptr<void>>{storage.owner()};
     data_->bindings[static_cast<std::uint32_t>(binding)] = std::move(owners);
     data_->pool->device->device.updateDescriptorSets({descriptor_write}, {});
 }

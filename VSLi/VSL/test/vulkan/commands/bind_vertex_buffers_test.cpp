@@ -85,7 +85,7 @@ namespace {
 
     TEST_F(DrawResourceLifetimeVulkanIntegrationTest, DrawSurvivesDroppingBuffersAndPipelineBeforeSubmission) {
         configure_pipeline(true);
-        std::weak_ptr<vsl::impl::BufferImpl> weak_vertex, weak_color, weak_index;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak_vertex, weak_color, weak_index;
         std::weak_ptr<vsl::impl::PipelineImpl> weak_pipeline = pipeline->data_;
         ExpectTriangleColor(render([&](auto& stream) {
             const std::array<float, 6> positions{-1, -1, 3, -1, -1, 3};
@@ -93,9 +93,9 @@ namespace {
             const std::array<std::uint32_t, 3> indices{0, 1, 2};
             vsl::StagingBuffer<vsl::MemoryType::VERTEX_BUFFER> position(device, positions), color(device, colors);
             vsl::StagingBuffer<vsl::MemoryType::INDEX_BUFFER> index(device, indices);
-            weak_vertex = position.data_;
-            weak_color = color.data_;
-            weak_index = index.data_;
+            weak_vertex = position.backend().owner();
+            weak_color = color.backend().owner();
+            weak_index = index.backend().owner();
             stream << vsl::command::BindVertexBuffer(position, color) << vsl::command::BindIndexBuffer(index)
                    << vsl::command::DrawIndexed{3};
             pipeline.reset();

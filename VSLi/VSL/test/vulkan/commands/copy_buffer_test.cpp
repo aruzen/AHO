@@ -18,10 +18,10 @@ namespace {
         auto mapping = destination.data();
         mapping.write(std::array<std::byte, 8>{});
         std::optional<vsl::command::CopyBuffer> copy;
-        std::weak_ptr<vsl::impl::BufferImpl> source_weak;
+        std::weak_ptr<vsl::impl::ResourceHeader> source_weak;
         {
             Native source(device, 8);
-            source_weak = source.data_;
+            source_weak = source.backend().owner();
             source.data().write(std::array<std::byte, 8>{std::byte{11}, std::byte{22}, std::byte{33}, std::byte{44}, std::byte{55}, std::byte{66}, std::byte{77}, std::byte{88}});
             copy.emplace(&source, &destination, 3, 1, 2, true);
         }

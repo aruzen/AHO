@@ -107,7 +107,7 @@ namespace {
     }
 
     TEST_F(TypedDescriptorVulkanIntegrationTest, DrawOwnsDescriptorResourcesAndTheirBuffersUntilGpuCompletion) {
-        std::weak_ptr<vsl::impl::BufferImpl> weak_buffer;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak_buffer;
         std::weak_ptr<vsl::impl::GraphicResourceImpl> weak_set;
         ExpectTriangleColor(render([&](auto& stream) {
             {
@@ -118,7 +118,7 @@ namespace {
                 const Tint value{{.25f, .5f, .75f, 1}}, zero{};
                 t::TypedUniformBuffer<Tint> buffer(device, value);
                 t::TypedStorageBuffer<Tint> storage(device, zero);
-                weak_buffer = buffer.backend().data_;
+                weak_buffer = buffer.backend().backend().owner();
                 weak_set = tints.backend().data_;
                 tints.write<3>(std::array{buffer, buffer});
                 extra.write<5>(storage);

@@ -45,7 +45,7 @@ namespace VSL_NAMESPACE::typed {
             : _device(device), _buffer(device, manager, values.data(), values.size()), _values(std::make_shared<detail::IndexSnapshot<Index>>(values)) {}
         size_t size() const { return _values->values.size(); }
         LogicalDeviceAccessor device() const { return _device; }
-        ResourceUse resource_use() const { return {_use, _buffer.data_}; }
+        ResourceUse resource_use() const { return {_use, _buffer.backend().owner()}; }
         const Storage& backend() const { return _buffer; }
         Storage& backend() { return _buffer; }
         void copy(std::span<const Index> values)

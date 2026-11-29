@@ -14,6 +14,7 @@
 #include <optional>
 #include <span>
 #include <cstddef>
+#include <utility>
 
 namespace VSL_NAMESPACE {
     struct CommandManager;
@@ -188,8 +189,43 @@ namespace VSL_NAMESPACE {
 
     struct ImageAccessor;
 
+    namespace impl {
+        // 解決済みのBuffer実体と、それを含む所有単位(header)への強い参照の組。
+        // 実体はheaderと同じ確保の中にあり、ownerが生存する間だけ有効。演算は実体を直接使い、
+        // 親Deviceはowner()->deviceから得る。移動元は実体とownerの両方が空になる。
+        class BufferRef {
+            BufferImpl* _impl = nullptr;
+            std::shared_ptr<ResourceHeader> _owner;
+
+        public:
+            BufferRef() = default;
+            BufferRef(BufferImpl& impl, std::shared_ptr<ResourceHeader> owner) noexcept : _impl(&impl), _owner(std::move(owner)) {}
+            BufferRef(const BufferRef&) = default;
+            BufferRef& operator=(const BufferRef&) = default;
+            BufferRef(BufferRef&& other) noexcept : _impl(std::exchange(other._impl, nullptr)), _owner(std::move(other._owner)) {}
+            BufferRef& operator=(BufferRef&& other) noexcept {
+                _impl = std::exchange(other._impl, nullptr);
+                _owner = std::move(other._owner);
+                return *this;
+            }
+            ~BufferRef() = default;
+
+            BufferImpl* get() const noexcept { return _impl; }
+            BufferImpl* operator->() const noexcept { return _impl; }
+            BufferImpl& operator*() const noexcept { return *_impl; }
+            // 所有単位の延命・GPU完了までの保持に使う。
+            // rvalueからは参照ではなく所有値を返す。
+            const std::shared_ptr<ResourceHeader>& owner() const& noexcept { return _owner; }
+            std::shared_ptr<ResourceHeader> owner() const&& noexcept { return _owner; }
+            explicit operator bool() const noexcept { return _impl != nullptr; }
+            bool operator==(const BufferRef& other) const noexcept { return _impl == other._impl; }
+        };
+    } // namespace impl
+
     struct BufferAccessor {
         BufferAccessor() = default;
+        // 生成済みの実体と所有単位を受け取る。空の参照は空のAccessorになる。
+        explicit BufferAccessor(impl::BufferRef storage) noexcept : _storage(std::move(storage)) {}
         BufferAccessor(const BufferAccessor&) = default;
         BufferAccessor& operator=(const BufferAccessor&) = default;
         BufferAccessor(BufferAccessor&&) = default;
@@ -239,15 +275,20 @@ namespace VSL_NAMESPACE {
             bool copy_by_image(CommandManager command_manager, const ImageAccessor& image);
 
         private:
-            std::shared_ptr<impl::BufferImpl> _owner;
+            impl::BufferRef _owner;
             void synchronize(std::size_t bytes, std::size_t offset, bool flush) const;
         };
 
-        std::shared_ptr<impl::BufferImpl> data_;
+        // 解決済みの実体と所有単位。記録・転送・descriptorはこの組を受け取り、ownerを保持する。
+        // rvalueからは参照ではなく所有値を返す。
+        const impl::BufferRef& backend() const& noexcept { return _storage; }
+        impl::BufferRef backend() const&& noexcept { return _storage; }
+        explicit operator bool() const noexcept { return bool(_storage); }
 
-        virtual LocalBufferHolder data(std::optional<size_t> size = std::nullopt, size_t offset = 0) = 0;
+        // 実体の現在のpropertiesでhost-visibleを検査してmapする。
+        virtual LocalBufferHolder data(std::optional<size_t> size = std::nullopt, size_t offset = 0);
 
-        virtual void flush(LocalBufferHolder& holder) = 0;
+        virtual void flush(LocalBufferHolder& holder);
 
         template<typename... Args>
         bool copy(const Args&... args);
@@ -270,11 +311,13 @@ namespace VSL_NAMESPACE {
         size_t size();
         // 要求したバイト数を返す。
         std::size_t requested_size() const;
+        // 親Deviceだけを独立した所有値として返す。Bufferの所有単位は延命しない。
         LogicalDeviceAccessor get_device() const;
         MemoryType get_usage() const;
         MemoryProperty get_memory_properties() const;
 
-        static std::shared_ptr<impl::BufferImpl>
+        // 親Deviceを持つheaderと実体1つを1回の確保で作る単独配置。
+        static impl::BufferRef
         MakeBuffer(VSL_NAMESPACE::LogicalDeviceAccessor device, size_t size, MemoryType mem_type,
                    MemoryProperty mem_property, SharingMode sharing_mode);
 
@@ -286,6 +329,7 @@ namespace VSL_NAMESPACE {
                 MemoryProperty mem_property, SharingMode sharing_mode);
 
     private:
+        impl::BufferRef _storage;
         void flush_copied(LocalBufferHolder& holder, std::size_t bytes);
     };
 

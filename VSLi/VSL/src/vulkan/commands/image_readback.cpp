@@ -8,7 +8,7 @@ namespace VSL_NAMESPACE::command {
                                  ImageRegion region)
         : copy(destination, image, ImageLayout::TRANSFER_SRC_OPTIMAL, region, true), current_layout(current_layout) {}
 
-    ImageReadback::ImageReadback(std::shared_ptr<impl::BufferImpl> destination, ImageAccessor image,
+    ImageReadback::ImageReadback(impl::BufferRef destination, ImageAccessor image,
                                  ImageLayout current_layout, ImageRegion region)
         : copy(destination, image, ImageLayout::TRANSFER_SRC_OPTIMAL, region, true), current_layout(current_layout) {}
 

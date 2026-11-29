@@ -214,7 +214,9 @@ namespace VSL_NAMESPACE {
             BufferImpl* operator->() const noexcept { return _impl; }
             BufferImpl& operator*() const noexcept { return *_impl; }
             // 所有単位の延命・GPU完了までの保持に使う。
-            const std::shared_ptr<ResourceHeader>& owner() const noexcept { return _owner; }
+            // rvalueからは参照ではなく所有値を返す。
+            const std::shared_ptr<ResourceHeader>& owner() const& noexcept { return _owner; }
+            std::shared_ptr<ResourceHeader> owner() const&& noexcept { return _owner; }
             explicit operator bool() const noexcept { return _impl != nullptr; }
             bool operator==(const BufferRef& other) const noexcept { return _impl == other._impl; }
         };
@@ -278,7 +280,9 @@ namespace VSL_NAMESPACE {
         };
 
         // 解決済みの実体と所有単位。記録・転送・descriptorはこの組を受け取り、ownerを保持する。
-        const impl::BufferRef& backend() const noexcept { return _storage; }
+        // rvalueからは参照ではなく所有値を返す。
+        const impl::BufferRef& backend() const& noexcept { return _storage; }
+        impl::BufferRef backend() const&& noexcept { return _storage; }
         explicit operator bool() const noexcept { return bool(_storage); }
 
         // 実体の現在のpropertiesでhost-visibleを検査してmapする。

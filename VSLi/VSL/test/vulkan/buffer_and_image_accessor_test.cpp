@@ -65,6 +65,16 @@ namespace {
 
 namespace {
     static_assert(std::has_virtual_destructor_v<vsl::BufferAccessor>);
+    using Ref = vsl::impl::BufferRef;
+    using Owner = std::shared_ptr<vsl::impl::ResourceHeader>;
+    static_assert(std::is_same_v<decltype(std::declval<vsl::BufferAccessor&>().backend()), const Ref&>);
+    static_assert(std::is_same_v<decltype(std::declval<const vsl::BufferAccessor&>().backend()), const Ref&>);
+    static_assert(std::is_same_v<decltype(std::declval<vsl::BufferAccessor&&>().backend()), Ref>);
+    static_assert(std::is_same_v<decltype(std::declval<const vsl::BufferAccessor&&>().backend()), Ref>);
+    static_assert(std::is_same_v<decltype(std::declval<Ref&>().owner()), const Owner&>);
+    static_assert(std::is_same_v<decltype(std::declval<const Ref&>().owner()), const Owner&>);
+    static_assert(std::is_same_v<decltype(std::declval<Ref&&>().owner()), Owner>);
+    static_assert(std::is_same_v<decltype(std::declval<const Ref&&>().owner()), Owner>);
     TEST(BufferAccessorLifetimeTest, BaseOwnerRunsTheDerivedDestructor) {
         struct TrackedBuffer : vsl::BufferAccessor {
             bool& destroyed;
@@ -113,6 +123,28 @@ namespace {
         EXPECT_EQ(std::memcmp(mapping->data, expected.data(), sizeof(expected)), 0);
         mapping->flush();
         mapping.reset();
+        EXPECT_TRUE(storage.expired());
+    }
+    TEST_F(BufferAccessorVulkanIntegrationTest, BackendOfTemporaryAccessorOwnsTheStorage) {
+        std::weak_ptr<vsl::impl::ResourceHeader> storage;
+        const std::array<std::uint32_t, 2> expected{23, 59};
+        {
+            // 参照へ束縛しても、一時Accessorの破棄後まで所有値が生存する。
+            auto&& retained = [&] {
+                vsl::StagingBuffer<> buffer(device, expected);
+                storage = buffer.backend().owner();
+                return vsl::BufferAccessor(buffer.backend());
+            }()
+                                  .backend();
+            ASSERT_FALSE(storage.expired());
+            ASSERT_TRUE(retained);
+            // 一時BufferRefから得たownerも、その破棄後まで有効。
+            auto&& owner = vsl::impl::BufferRef(retained).owner();
+            EXPECT_EQ(owner, storage.lock());
+            vsl::BufferAccessor accessor(retained);
+            auto mapped = accessor.data(sizeof(expected));
+            EXPECT_EQ(std::memcmp(mapped.data, expected.data(), sizeof(expected)), 0);
+        }
         EXPECT_TRUE(storage.expired());
     }
     TEST_F(BufferAccessorVulkanIntegrationTest, RetainedDeviceDoesNotKeepBufferOwnerAlive) {

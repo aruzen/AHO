@@ -150,6 +150,7 @@
     <ClInclude Include="VSL\src\private\VSL\operation\descriptor_ops.hpp" />
     <ClInclude Include="VSL\src\private\VSL\operation\shader_ops.hpp" />
     <ClInclude Include="VSL\src\private\VSL\operation\render_pass_ops.hpp" />
+    <ClInclude Include="VSL\src\private\VSL\operation\pipeline_ops.hpp" />
     <ClInclude Include="VSL\src\private\VSL\lifetime\resource_arena.hpp" />
     <ClInclude Include="VSL\src\private\VSL\lifetime\buffer_placement.hpp" />
     <ClInclude Include="VSL\src\vulkan\submission.hpp" />
@@ -259,6 +260,7 @@
     <ClCompile Include="VSL\src\operation\descriptor_ops.cpp" />
     <ClCompile Include="VSL\src\operation\shader_ops.cpp" />
     <ClCompile Include="VSL\src\operation\render_pass_ops.cpp" />
+    <ClCompile Include="VSL\src\operation\pipeline_ops.cpp" />
     <ClCompile Include="VSL\src\lifetime\resource_arena.cpp" />
     <ClCompile Include="VSL\src\vulkan\submission.cpp" />
     <ClCompile Include="VSL\src\operation\image_ops.cpp" />

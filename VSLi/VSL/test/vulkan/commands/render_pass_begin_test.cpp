@@ -92,11 +92,16 @@ namespace {
             VSL_NAMESPACE::impl::RenderPassImpl pass;
         };
         auto owner = std::make_shared<DescriptionOnly>(std::move(description));
-        auto target = std::make_shared<VSL_NAMESPACE::impl::FrameBufferImpl>();
-        target->render_pass = VSL_NAMESPACE::impl::RenderPassRef(owner->pass, std::shared_ptr<VSL_NAMESPACE::impl::ResourceHeader>(owner, &owner->header));
-        target->swap_chain_framebuffers.emplace_back();
-        target->extent = vk::Extent2D{1, 1};
-        return {std::move(target)};
+        // native資源を持たない記述だけのframebuffer。headerと実体を一つの所有単位にまとめる。
+        struct MetadataTarget {
+            VSL_NAMESPACE::impl::ResourceHeader header;
+            VSL_NAMESPACE::impl::FrameBufferImpl target;
+        };
+        auto holder = std::make_shared<MetadataTarget>();
+        holder->target.render_pass = VSL_NAMESPACE::impl::RenderPassRef(owner->pass, std::shared_ptr<VSL_NAMESPACE::impl::ResourceHeader>(owner, &owner->header));
+        holder->target.swap_chain_framebuffers.emplace_back();
+        holder->target.extent = vk::Extent2D{1, 1};
+        return {VSL_NAMESPACE::impl::FrameBufferRef(holder->target, std::shared_ptr<VSL_NAMESPACE::impl::ResourceHeader>(holder, &holder->header))};
     }
     TEST_P(PackedIntegerClearTest, DefaultsAndExplicitClearsUseTheIntegerNumericType) {
         const auto [format, is_signed] = GetParam();
@@ -185,11 +190,16 @@ namespace {
 
 namespace {
     vsl::FrameBufferAccessor legacy_metadata_target(vsl::RenderPassAccessor pass) {
-        auto target = std::make_shared<vsl::impl::FrameBufferImpl>();
-        target->render_pass = std::move(pass.data_);
-        target->swap_chain_framebuffers.emplace_back();
-        target->extent = vk::Extent2D{2, 2};
-        return {std::move(target)};
+        // native資源を持たない記述だけのframebuffer。headerと実体を一つの所有単位にまとめる。
+        struct MetadataTarget {
+            vsl::impl::ResourceHeader header;
+            vsl::impl::FrameBufferImpl target;
+        };
+        auto holder = std::make_shared<MetadataTarget>();
+        holder->target.render_pass = std::move(pass.data_);
+        holder->target.swap_chain_framebuffers.emplace_back();
+        holder->target.extent = vk::Extent2D{2, 2};
+        return {vsl::impl::FrameBufferRef(holder->target, std::shared_ptr<vsl::impl::ResourceHeader>(holder, &holder->header))};
     }
     TEST_P(LegacyClearFormatVulkanIntegrationTest, ExplicitRgbMustNotBypassIntegerOrDepthClearValidation) {
         const auto format = GetParam();

@@ -103,7 +103,7 @@ namespace {
         // 実体はweak_outputから得たownerが生存する間だけ参照する。
         const auto* output_impl = output->backend().get();
         std::weak_ptr<vsl::impl::GraphicResourceImpl> weak_resource = resource.data_;
-        std::weak_ptr<vsl::impl::PipelineImpl> weak_pipeline = pipeline->data_;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak_pipeline = pipeline->data_.owner();
         {
             auto phase = manager.start_phase<vsl::ComputePhase>();
             completion = phase.completion();

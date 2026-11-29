@@ -212,12 +212,11 @@ namespace VSL_NAMESPACE::impl {
         std::map<std::string, std::any> pool;
     };
 
+    // pipeline layoutの実体。親Deviceは所有単位のheaderが保持する。
+    // stageが編集した作成情報から、init_finishがnative layoutを作り直す。native資源の破棄はrecipeが行う。
     struct PipelineLayoutImpl {
         vk::PipelineLayout pipeline_layout;
         std::shared_ptr<CreateInfo> info;
-        std::shared_ptr<LogicalDeviceImpl> device;
-
-        ~PipelineLayoutImpl();
     };
 
     // shader moduleの生成要求。検査済みのSPIR-V、entry point名、stageを持つ。
@@ -252,20 +251,19 @@ namespace VSL_NAMESPACE::impl {
         std::shared_ptr<const RenderPassDescription> description;
     };
 
+    // pipelineの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
+    // 使用するlayoutは別の所有単位で、強い参照で保持する。
     struct PipelineImpl {
-        std::shared_ptr<LogicalDeviceImpl> device;
-        std::shared_ptr<PipelineLayoutImpl> layout;
+        PipelineLayoutRef layout;
 
         vk::Pipeline pipeline;
         vk::PipelineBindPoint bind_point = vk::PipelineBindPoint::eGraphics;
-
-        ~PipelineImpl();
     };
 
     struct ImageImpl;
 
+    // framebufferの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
     struct FrameBufferImpl {
-        std::shared_ptr<LogicalDeviceImpl> device;
         std::shared_ptr<SwapchainImpl> swapchain;
 
         std::vector<vk::Framebuffer> swap_chain_framebuffers;
@@ -273,8 +271,6 @@ namespace VSL_NAMESPACE::impl {
         std::vector<std::vector<ImageRef>> attachments;
         vk::Extent2D extent;
         std::uint32_t layers = 1;
-
-        ~FrameBufferImpl();
     };
 
     struct SynchroManagerImpl;

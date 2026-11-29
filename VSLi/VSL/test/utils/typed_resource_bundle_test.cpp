@@ -67,13 +67,13 @@ namespace {
         EXPECT_EQ(bundle.plan().totals().descriptors, 11u);
         EXPECT_EQ(bundle.plan().totals().payload_bytes, 72u);
         EXPECT_EQ(descriptors.allocations, bundle.plan().totals().descriptor_sets);
-        std::array<std::shared_ptr<vsl::impl::BufferImpl>, 3> local, shared;
+        std::array<vsl::impl::BufferRef, 3> local, shared;
         std::array<std::shared_ptr<vsl::impl::GraphicResourceImpl>, 3> local_sets, shared_sets;
         for (size_t slot = 0; slot < 3; ++slot) {
             auto phase = manager.start_phase<vsl::ComputePhase>();
             const auto& frame = bundle.get(phase);
-            local[slot] = frame.buffer<2, 0>().backend().data_;
-            shared[slot] = frame.buffer<2, 1>().backend().data_;
+            local[slot] = frame.buffer<2, 0>().backend().backend();
+            shared[slot] = frame.buffer<2, 1>().backend().backend();
             local_sets[slot] = frame.set<2>().backend().data_;
             shared_sets[slot] = frame.set<5>().backend().data_;
             auto buffer = frame.buffer<2, 3>().backend();
@@ -231,12 +231,12 @@ namespace {
     TEST_F(TypedBundleVulkanIntegrationTest, MoveAndContainerDestructionPreserveTheActiveFrameOwners) {
         auto manager = make_manager().independent(1);
         CountingManager descriptors(device);
-        std::weak_ptr<vsl::impl::BufferImpl> owner;
+        std::weak_ptr<vsl::impl::ResourceHeader> owner;
         {
             auto phase = manager.start_phase<vsl::ComputePhase>();
             {
                 Bundle original(manager, descriptors, sizes());
-                owner = original.get(phase).buffer<2, 0>().backend().data_;
+                owner = original.get(phase).buffer<2, 0>().backend().backend().owner();
                 auto moved = std::move(original);
                 EXPECT_THROW(original.get(phase), std::logic_error);
                 EXPECT_NO_THROW(moved.get(phase));

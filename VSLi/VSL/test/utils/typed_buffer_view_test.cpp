@@ -85,10 +85,10 @@ namespace {
         std::vector<std::uint32_t> values(first + 1, 7);
         vsl::GraphicResourceManager manager(device);
         t::TypedDescriptorSet<Set> set(device, manager);
-        std::weak_ptr<vsl::impl::BufferImpl> owner;
+        std::weak_ptr<vsl::impl::ResourceHeader> owner;
         {
             t::TypedUniformBuffer<std::uint32_t> buffer(device, values);
-            owner = buffer.backend().data_;
+            owner = buffer.backend().backend().owner();
             if (alignment > sizeof(std::uint32_t))
                 EXPECT_THROW(set.write<0>(buffer.view(1, 1)), std::invalid_argument);
             set.write<0>(buffer.view(first, 1));

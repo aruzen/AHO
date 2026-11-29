@@ -8,7 +8,7 @@ namespace {
         vsl::command::BindIndexBuffer command(buffer, 4);
         EXPECT_EQ(command.offset, 4u);
         ASSERT_EQ(command.buffer, &buffer);
-        EXPECT_EQ(command.buffer->data_, buffer.data_);
+        EXPECT_EQ(command.buffer->backend().get(), buffer.backend().get());
         const auto copy = command;
         EXPECT_EQ(copy.buffer, &buffer);
         EXPECT_EQ(copy.offset, 4u);

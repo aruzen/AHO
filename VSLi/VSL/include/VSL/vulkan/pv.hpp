@@ -25,7 +25,9 @@ namespace VSL_NAMESPACE::impl {
     struct SemaphoreImpl;
     struct FenceImpl;
     struct SynchroManagerImpl;
+    struct ResourceHeader;
     struct BufferImpl;
+    class BufferRef;
     struct ResourceBindingLayoutImpl;
     struct GraphicResourcePoolImpl;
     struct GraphicResourceManagerImpl;

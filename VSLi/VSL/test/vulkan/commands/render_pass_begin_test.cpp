@@ -152,9 +152,9 @@ namespace {
                                     {}, {}, {}, image_barrier);
             vk::BufferImageCopy copy{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
                                      .imageExtent = {2, 2, 1}};
-            command.copyImageToBuffer(image.data_->image, vk::ImageLayout::eTransferSrcOptimal, destination.data_->buffer, copy);
+            command.copyImageToBuffer(image.data_->image, vk::ImageLayout::eTransferSrcOptimal, destination.backend()->buffer, copy);
             vk::BufferMemoryBarrier host_visibility{
-                .srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eHostRead, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .buffer = destination.data_->buffer, .offset = 0, .size = 16};
+                .srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eHostRead, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .buffer = destination.backend()->buffer, .offset = 0, .size = 16};
             command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost,
                                     {}, {}, host_visibility, {});
             completion = phase.completion();

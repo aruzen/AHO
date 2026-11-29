@@ -12,8 +12,8 @@ namespace VSL_NAMESPACE::command {
         void invoke(CommandPool pool, CommandBuffer buffer, CommandManager manager) override;
 
     private:
-        std::shared_ptr<impl::BufferImpl> _source;
-        std::shared_ptr<impl::BufferImpl> _destination;
+        impl::BufferRef _source;
+        impl::BufferRef _destination;
         std::size_t _bytes;
         std::size_t _source_offset;
         std::size_t _destination_offset;

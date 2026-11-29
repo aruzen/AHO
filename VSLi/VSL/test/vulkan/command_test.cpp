@@ -144,19 +144,19 @@ namespace {
     TEST_F(CommandResourceVulkanIntegrationTest, VertexBindingAddsAnOwnerToTheRecordingSubmission) {
         auto manager = make_manager();
         vsl::StagingBuffer<vsl::MemoryType::VERTEX_BUFFER> vertex(device, 32);
-        const auto owners = vertex.data_.use_count();
+        const auto owners = vertex.backend().owner().use_count();
         auto phase = manager.start_phase<vsl::ComputePhase>();
         phase << vsl::command::BindVertexBuffer(vertex);
-        EXPECT_GT(vertex.data_.use_count(), owners);
+        EXPECT_GT(vertex.backend().owner().use_count(), owners);
         phase.cancel();
     }
     TEST_F(CommandResourceVulkanIntegrationTest, IndexBindingAddsAnOwnerToTheRecordingSubmission) {
         auto manager = make_manager();
         vsl::StagingBuffer<vsl::MemoryType::INDEX_BUFFER> indices(device, 12);
-        const auto owners = indices.data_.use_count();
+        const auto owners = indices.backend().owner().use_count();
         auto phase = manager.start_phase<vsl::ComputePhase>();
         phase << vsl::command::BindIndexBuffer(indices);
-        EXPECT_GT(indices.data_.use_count(), owners);
+        EXPECT_GT(indices.backend().owner().use_count(), owners);
         phase.cancel();
     }
 } // namespace
@@ -197,14 +197,14 @@ namespace {
 namespace {
     TEST_F(CommandResourceVulkanIntegrationTest, CancellationReleasesRetainedBuffersWhenTheTokenIsDropped) {
         auto manager = make_manager();
-        std::weak_ptr<vsl::impl::BufferImpl> weak;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak;
         vsl::Completion cancelled;
         {
             auto phase = manager.start_phase<vsl::ComputePhase>();
             cancelled = phase.completion();
             {
                 vsl::StagingBuffer<vsl::MemoryType::VERTEX_BUFFER> vertex(device, 32);
-                weak = vertex.data_;
+                weak = vertex.backend().owner();
                 phase << vsl::command::BindVertexBuffer(vertex);
             }
             EXPECT_FALSE(weak.expired());

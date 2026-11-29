@@ -243,18 +243,25 @@ namespace VSL_NAMESPACE::impl {
         ~SynchroManagerImpl();
     };
 
-    struct BufferImpl {
+    // 所有単位の共通header。所有単位内の全実体が使う親Deviceを保持し、実体の破棄が終わるまで生存する。
+    // 単独配置では実体1つ、arenaでは同じDeviceの複数の実体で共有する。管理表は持たない。
+    struct ResourceHeader {
         std::shared_ptr<LogicalDeviceImpl> device;
 
+        LogicalDeviceImpl& context() const noexcept { return *device; }
+    };
+
+    // Bufferの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
+    // 構築時のpropertiesは要求値で、初期化後は選択したmemory typeの値になる。
+    struct BufferImpl {
         vk::Buffer buffer;
         vk::DeviceMemory device_mem;
         size_t requirement_size = 0, allocated_size = 0;
         MemoryType usage = MemoryType::NONE;
         MemoryProperty properties = MemoryProperty::NONE;
+        SharingMode sharing = SharingMode::EXCLUSIVE;
         void* mapped = nullptr;
         vk::DeviceSize atom_size = 1;
-
-        ~BufferImpl();
     };
 
     struct ResourceBindingLayoutImpl {

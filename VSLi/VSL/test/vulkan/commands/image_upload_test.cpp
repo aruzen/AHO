@@ -19,7 +19,7 @@ namespace {
         std::optional<Image> image(std::in_place, device, 2, 2, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
         vsl::Buffer<vsl::MemoryType::TRANSFER_DESTINATION, vsl::MemoryProperty::HOST_VISIBLE> destination(device, std::size_t{16});
         auto destination_mapping = destination.data();
-        std::weak_ptr<vsl::impl::BufferImpl> weak_source;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak_source;
         std::weak_ptr<vsl::impl::ImageImpl> weak_image = image->data_;
         {
             auto phase = manager.start_phase<vsl::ComputePhase>();
@@ -28,7 +28,7 @@ namespace {
                 const std::array<std::uint8_t, 8> data{0, 0, 0, 0, 19, 37, 73, 255};
 
                 source.data().write(std::as_bytes(std::span(data)));
-                weak_source = source.data_;
+                weak_source = source.backend().owner();
                 phase << vsl::command::ImageUpload(&source, *image, vsl::ImageLayout::UNDEFINED,
                                                    {.x = 1, .y = 1, .width = 1, .height = 1}, 4);
             }

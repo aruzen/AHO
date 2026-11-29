@@ -99,7 +99,9 @@ namespace {
     TEST_F(DescriptorResourceLifetimeVulkanIntegrationTest, DispatchKeepsDescriptorBufferAndPipelineAliveUntilCompletion) {
         auto manager = make_manager();
         vsl::Completion completion;
-        std::weak_ptr<vsl::impl::BufferImpl> weak_output = output->data_;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak_output = output->backend().owner();
+        // 実体はweak_outputから得たownerが生存する間だけ参照する。
+        const auto* output_impl = output->backend().get();
         std::weak_ptr<vsl::impl::GraphicResourceImpl> weak_resource = resource.data_;
         std::weak_ptr<vsl::impl::PipelineImpl> weak_pipeline = pipeline->data_;
         {
@@ -132,8 +134,8 @@ namespace {
         auto output_owner = weak_output.lock();
         ASSERT_TRUE(output_owner);
         // holderで寿命を延ばさず、Completionが保持する既存のマップから結果を読む。
-        ASSERT_TRUE(vsl::contain(output_owner->properties, vsl::MemoryProperty::HOST_COHERENT));
-        const auto* values = static_cast<const std::uint32_t*>(output_owner->mapped);
+        ASSERT_TRUE(vsl::contain(output_impl->properties, vsl::MemoryProperty::HOST_COHERENT));
+        const auto* values = static_cast<const std::uint32_t*>(output_impl->mapped);
         ASSERT_NE(values, nullptr);
         for (std::size_t i = 0; i < COUNT; ++i)
             EXPECT_EQ(values[i], 307u + i);

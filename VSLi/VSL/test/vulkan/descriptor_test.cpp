@@ -372,10 +372,10 @@ namespace {
         BindingLayout layout(device, Type::STORAGE_BUFFER, vsl::ShaderFlag::COMPUTE);
         auto [pool, allocated] = manager.make(std::vector{layout});
         auto resource = allocated.front();
-        std::weak_ptr<vsl::impl::BufferImpl> weak;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak;
         {
             vsl::StagingBuffer<vsl::MemoryType::STORAGE_BUFFER> buffer(device, 16);
-            weak = buffer.data_;
+            weak = buffer.backend().owner();
             resource.update(&buffer);
         }
         EXPECT_FALSE(weak.expired());

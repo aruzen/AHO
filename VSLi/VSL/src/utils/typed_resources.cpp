@@ -23,7 +23,7 @@ namespace VSL_NAMESPACE::typed::detail {
                 owners.push_back(value.use.owner);
             if (point.binding_type == UNIFORM_BUFFER || point.binding_type == STORAGE_BUFFER) {
                 const auto usage = point.binding_type == UNIFORM_BUFFER ? MemoryType::UNIFORM_BUFFER : MemoryType::STORAGE_BUFFER;
-                if (!value.buffer || value.buffer->device != device || !contain(value.buffer->usage, usage))
+                if (!value.buffer || value.buffer.owner()->device != device || !contain(value.buffer->usage, usage))
                     throw std::invalid_argument("Typed descriptor buffer device/usage mismatch");
                 if (!value.bytes || value.offset > value.buffer->requirement_size || value.bytes > value.buffer->requirement_size - value.offset)
                     throw std::out_of_range("Typed descriptor buffer range mismatch");
@@ -35,7 +35,7 @@ namespace VSL_NAMESPACE::typed::detail {
                 if (alignment && value.offset % alignment)
                     throw std::invalid_argument("Typed descriptor buffer offset violates device alignment");
                 buffers.push_back({value.buffer->buffer, value.offset, value.bytes});
-                owners.push_back(value.buffer);
+                owners.push_back(value.buffer.owner());
             } else {
                 vk::DescriptorImageInfo info{};
                 if (point.binding_type != SAMPLER) {

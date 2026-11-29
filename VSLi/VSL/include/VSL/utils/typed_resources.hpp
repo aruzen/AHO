@@ -12,7 +12,7 @@
 namespace VSL_NAMESPACE::typed {
     namespace detail {
         struct DescriptorValue {
-            std::shared_ptr<impl::BufferImpl> buffer;
+            impl::BufferRef buffer;
             std::shared_ptr<impl::ImageImpl> image;
             std::shared_ptr<impl::SamplerImpl> sampler;
             size_t bytes = 0;
@@ -78,7 +78,7 @@ namespace VSL_NAMESPACE::typed {
         TypedResourceBufferView<Payload_, kind> view(size_t first, size_t count) const;
         void copy(std::span<const Payload> values)
         requires(contain<property, MemoryProperty::HOST_VISIBLE>());
-        detail::DescriptorValue descriptor() const { return {_buffer.data_, {}, {}, _count * sizeof(Payload), 0, {_use, _buffer.data_}}; }
+        detail::DescriptorValue descriptor() const { return {_buffer.backend(), {}, {}, _count * sizeof(Payload), 0, {_use, _buffer.backend().owner()}}; }
     };
     template<typename Payload, MemoryProperty property = MemoryProperty::HOST_VISIBLE | MemoryProperty::HOST_COHERENT>
     using TypedUniformBuffer = TypedResourceBuffer<Payload, graphic_resource::Type::UNIFORM_BUFFER, property>;
@@ -160,7 +160,7 @@ namespace VSL_NAMESPACE::typed {
     TypedResourceBufferView<Payload_, kind> TypedResourceBufferView<Payload_, kind>::FromBuffer(const BufferAccessor& source, size_t count, size_t byte_offset, ResourceUse use) {
         constexpr auto usage = kind == graphic_resource::Type::UNIFORM_BUFFER ? MemoryType::UNIFORM_BUFFER : MemoryType::STORAGE_BUFFER;
         detail::validate_buffer_view(source, usage, byte_offset, count, sizeof(Payload), alignof(Payload));
-        return TypedResourceBufferView({source.data_, {}, {}, count * sizeof(Payload), byte_offset, std::move(use)}, count);
+        return TypedResourceBufferView({source.backend(), {}, {}, count * sizeof(Payload), byte_offset, std::move(use)}, count);
     }
     template<typename Payload_, graphic_resource::Type kind>
     TypedResourceBufferView<Payload_, kind> TypedResourceBufferView<Payload_, kind>::view(size_t first, size_t count) const {

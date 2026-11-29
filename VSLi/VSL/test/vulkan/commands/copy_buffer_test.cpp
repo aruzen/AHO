@@ -136,9 +136,12 @@ namespace {
 
     TEST_F(CopyBufferVulkanIntegrationTest, SubmissionOnAnotherSlotLeavesThePreviousResultAndRetention) {
         auto manager = make_manager().independent(2);
-        Native first_source(device, 4), second_source(device, 4), destination(device, 8);
+        // 2つの送信は別のBufferを使う。同じBufferへの記録は前の使用を観測するため、slotの独立性の検査に混ぜない。
+        Native first_source(device, 4), second_source(device, 4), destination(device, 4), second_destination(device, 4);
         auto mapping = destination.data();
-        mapping.write(std::array<std::byte, 8>{});
+        mapping.write(std::array<std::byte, 4>{});
+        auto second_mapping = second_destination.data();
+        second_mapping.write(std::array<std::byte, 4>{});
         first_source.data().write(std::array<std::byte, 4>{std::byte{11}, std::byte{12}, std::byte{13}, std::byte{14}});
         second_source.data().write(std::array<std::byte, 4>{std::byte{21}, std::byte{22}, std::byte{23}, std::byte{24}});
         const auto first_owners = first_source.backend().owner().use_count();
@@ -155,7 +158,7 @@ namespace {
         {
             auto phase = manager.start_phase<vsl::ComputePhase>();
             ASSERT_NE(phase.frame_slot, first_slot);
-            phase << vsl::command::CopyBuffer(&second_source, &destination, 4, 0, 4, true);
+            phase << vsl::command::CopyBuffer(&second_source, &second_destination, 4, 0, 0, true);
             ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
             ASSERT_TRUE(phase.completion().wait());
         }
@@ -165,9 +168,8 @@ namespace {
         EXPECT_EQ(first_source.backend().owner().use_count(), first_owners + 1);
         ASSERT_TRUE(first.wait());
         EXPECT_EQ(first_source.backend().owner().use_count(), first_owners);
-        const auto bytes = mapping.read(8);
-        EXPECT_EQ(bytes[0], std::byte{11});
-        EXPECT_EQ(bytes[4], std::byte{21});
+        EXPECT_EQ(mapping.read(4)[0], std::byte{11});
+        EXPECT_EQ(second_mapping.read(4)[0], std::byte{21});
     }
 
     TEST_F(CopyBufferVulkanIntegrationTest, CancellationReleasesRetainedBuffersBeforeThePhaseIsDestroyed) {

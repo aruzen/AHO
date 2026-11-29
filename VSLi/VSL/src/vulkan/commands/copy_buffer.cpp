@@ -30,6 +30,11 @@ namespace VSL_NAMESPACE::command {
         impl::CompletionRetention retention(buffer, 2);
         retention.add(_source.owner());
         retention.add(_destination.owner());
+        // 両Bufferの物理世代へ、この記録の使用を登録する。完了か取消で状態から外れる。
+        if (const auto completion = buffer.completion(); completion && completion.status() == Completion::Status::PENDING) {
+            _source->use.mark_used(completion);
+            _destination->use.mark_used(completion);
+        }
 
         auto command = buffer.data_->command_buffers.at(buffer.get_current_buffer_idx());
         operation::record_buffer_copy(command, *_source, *_destination, _bytes, _source_offset, _destination_offset, _host_read);

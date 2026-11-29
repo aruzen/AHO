@@ -156,6 +156,13 @@ namespace VSL_NAMESPACE::impl {
             require_observed(observe_submission(*work, 0));
     }
 
+    void SubmissionSnapshot::settle_device_idle(vk::Result idle) noexcept {
+        for (const auto& work : _works) {
+            settle_after_idle(*work, idle);
+            withdraw_unresolved(*work);
+        }
+    }
+
     void SubmissionSnapshot::require_unused(const char* message) const {
         if (std::ranges::any_of(_works, [](const auto& work) { return in_use(*work); }))
             throw std::logic_error(message);

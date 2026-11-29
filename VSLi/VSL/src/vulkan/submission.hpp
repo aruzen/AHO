@@ -43,6 +43,8 @@ namespace VSL_NAMESPACE::impl {
         void track(const FenceImpl& fence, std::size_t index);
         // blockせずに観測して結果を保存する。観測のエラーは例外にする。
         void observe();
+        // device全体の完了を待った結果で、各送信の使用の終了を確定して結果を保存する。保持は破棄時に解放する。
+        void settle_device_idle(vk::Result idle) noexcept;
         // 使用の終了を確認できない送信があれば、変更の前にlogic_errorで拒否する。
         void require_unused(const char* message) const;
     };

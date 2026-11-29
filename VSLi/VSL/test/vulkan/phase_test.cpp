@@ -1,6 +1,10 @@
 #include "support/vulkan_fixture.hpp"
 #include "support/window_fixture.hpp"
+#include "../../src/vulkan/submission.hpp"
 #include <VSL/vulkan/commands/image_readback.hpp>
+#include <array>
+#include <functional>
+#include <system_error>
 namespace {
     struct RecordCommand : VSL_NAMESPACE::command::Command {
         std::shared_ptr<int> calls;
@@ -233,6 +237,306 @@ namespace {
             next.completion().wait();
         }
         EXPECT_TRUE(resource.expired());
+    }
+
+    TEST_F(PhaseCompletionVulkanIntegrationTest, ResultObservesTheWorkOwnedByThePhaseAndFrameSlot) {
+        auto manager = make_manager().independent(1);
+        VSL_NAMESPACE::Completion result;
+        std::weak_ptr<VSL_NAMESPACE::impl::SubmissionWork> work;
+        {
+            VSL_NAMESPACE::ComputePhase phase(manager);
+            result = phase.completion();
+            work = result.data_->work;
+            ASSERT_FALSE(work.expired());
+            EXPECT_EQ(manager.get_buffer().data_->recording_submission, work.lock());
+            EXPECT_EQ(work.lock()->result, result.data_);
+            ASSERT_EQ(phase.submit(), VSL_NAMESPACE::ComputePhase::SubmitResult::SUCCESS);
+            EXPECT_FALSE(manager.get_buffer().data_->recording_submission);
+        }
+        // Phaseの破棄後は送信済みslotがWorkを所有する。
+        EXPECT_EQ(manager.get_buffer().data_->submissions.at(0), work.lock());
+        ASSERT_TRUE(result.wait());
+        {
+            VSL_NAMESPACE::ComputePhase next(manager);
+            ASSERT_EQ(next.submit(), VSL_NAMESPACE::ComputePhase::SubmitResult::SUCCESS);
+            ASSERT_TRUE(next.completion().wait());
+        }
+        // slotの再利用でWorkは破棄され、結果だけが完了を保つ。
+        EXPECT_TRUE(work.expired());
+        EXPECT_EQ(result.status(), VSL_NAMESPACE::Completion::Status::COMPLETE);
+        EXPECT_TRUE(result.wait(0));
+        EXPECT_THROW(result.retain(std::make_shared<int>(0)), std::logic_error);
+    }
+} // namespace
+
+namespace {
+    using Status = VSL_NAMESPACE::Completion::Status;
+    using Use = VSL_NAMESPACE::impl::SubmissionUse;
+
+    // native resetを呼ばずに記録を始める。RESET_COMMAND_BUFFERを持たないpoolで、取消時のreset失敗を再現する。
+    struct RecordingWithoutReset : VSL_NAMESPACE::ComputePhase {
+        explicit RecordingWithoutReset(VSL_NAMESPACE::CommandManager manager);
+        void begin_without_reset();
+    };
+
+    // 観測で使用完了の保持が外れた時点でcallbackを呼ぶ送信。
+    VSL_NAMESPACE::Completion submit_with_release(VSL_NAMESPACE::CommandManager manager, std::function<void()> on_release, std::optional<VSL_NAMESPACE::FenceHolder> fence);
+
+    RecordingWithoutReset::RecordingWithoutReset(VSL_NAMESPACE::CommandManager manager)
+        : ComputePhase(std::move(manager), std::nullopt, std::nullopt, std::nullopt, true) {}
+
+    void RecordingWithoutReset::begin_without_reset() {
+        prepare();
+        auto buffers = manager.data_->command_buffer;
+        buffers->command_buffers.at(frame_slot).begin(vk::CommandBufferBeginInfo{});
+        buffers->recording = true;
+        buffers->recording_slot = frame_slot;
+        buffers->recording_submission = work;
+        state = State::WAIT_SUBMIT;
+    }
+
+    VSL_NAMESPACE::Completion submit_with_release(VSL_NAMESPACE::CommandManager manager, std::function<void()> on_release, std::optional<VSL_NAMESPACE::FenceHolder> fence) {
+        VSL_NAMESPACE::ComputePhase phase(manager, std::nullopt, std::nullopt, std::move(fence));
+        {
+            VSL_NAMESPACE::impl::CompletionRetention retention(manager.get_buffer(), 1);
+            retention.add(std::shared_ptr<int>(new int(0), [on_release = std::move(on_release)](int* value) {
+                delete value;
+                on_release();
+            }));
+            retention.commit();
+        }
+        auto result = phase.completion();
+        EXPECT_EQ(phase.submit(), VSL_NAMESPACE::ComputePhase::SubmitResult::SUCCESS);
+        return result;
+    }
+
+    TEST_F(PhaseCompletionVulkanIntegrationTest, FenceResetAndDestroyAreRejectedUntilTheTrackedWorkIsObservedFinished) {
+        const auto native = device.data_->device;
+        const auto queue = native.getQueue(queue_family, 0);
+        VSL_NAMESPACE::SynchroManager synchronization(device);
+        auto fence = synchronization.create_fence("frames", 2, false);
+        // 送信済みと同じ状態で、未signalのslot 0を追跡する。slot 1は追跡せずにsignalする。
+        auto work = VSL_NAMESPACE::impl::make_submission_work(device.data_);
+        work->external_fence = fence.data_;
+        work->fence = fence.data_->fences.at(0);
+        work->use = Use::UNKNOWN;
+        work->result->status = Status::SUBMITTED;
+        std::weak_ptr<int> held;
+        {
+            auto owner = std::make_shared<int>(0);
+            held = owner;
+            work->completion_resources.push_back(std::move(owner));
+        }
+        fence.data_->submissions.resize(2);
+        fence.data_->submissions.at(0) = work;
+        const VSL_NAMESPACE::Completion result{work->result};
+        queue.submit(vk::SubmitInfo{}, fence.data_->fences.at(1));
+        ASSERT_TRUE(fence.wait(1, UINT64_MAX));
+        for (const auto use : {Use::IN_FLIGHT, Use::UNKNOWN}) {
+            SCOPED_TRACE(static_cast<int>(use));
+            work->use = use;
+            EXPECT_THROW(fence.reset(0), std::logic_error);
+            EXPECT_THROW(fence.reset(), std::logic_error);
+            EXPECT_THROW(fence.destroy(), std::logic_error);
+            // 全slotを先に確かめ、追跡していないslotもresetしない。登録とnative fenceも残す。
+            EXPECT_EQ(native.getFenceStatus(fence.data_->fences.at(1)), vk::Result::eSuccess);
+            EXPECT_EQ(fence.data_->fences.size(), 2u);
+            EXPECT_TRUE(synchronization.get_fence("frames").has_value());
+            EXPECT_EQ(result.status(), Status::SUBMITTED);
+            EXPECT_FALSE(held.expired());
+        }
+        EXPECT_NO_THROW(fence.reset(1));
+        // signalを投入してから送信済みへ戻し、fenceの観測が停止しないようにする。
+        queue.submit(vk::SubmitInfo{}, fence.data_->fences.at(0));
+        work->use = Use::IN_FLIGHT;
+        ASSERT_TRUE(fence.wait(0, UINT64_MAX));
+        // 終了を観測した送信は、結果を保存してから再利用・破棄できる。
+        EXPECT_EQ(result.status(), Status::COMPLETE);
+        EXPECT_TRUE(held.expired());
+        EXPECT_NO_THROW(fence.reset());
+        EXPECT_NO_THROW(fence.destroy());
+        EXPECT_NO_THROW(fence.destroy());
+        EXPECT_FALSE(synchronization.get_fence("frames").has_value());
+        EXPECT_EQ(result.status(), Status::COMPLETE);
+    }
+
+    TEST_F(PhaseCompletionVulkanIntegrationTest, SubmissionWithAnExternalFenceKeepsTheRecordingWhileThePreviousUserIsUnfinished) {
+        const auto native = device.data_->device;
+        auto manager = make_manager().independent(1);
+        VSL_NAMESPACE::SynchroManager synchronization(device);
+        const auto fence = synchronization.create_fence("frames", 1, true);
+        const auto handle = fence.data_->fences.at(0);
+        VSL_NAMESPACE::ComputePhase phase(manager, std::nullopt, std::nullopt, fence);
+        // 準備の後に、別の送信が同じslotのfenceを使い始めた状態にする。
+        native.resetFences(handle);
+        auto other = VSL_NAMESPACE::impl::make_submission_work(device.data_);
+        other->external_fence = fence.data_;
+        other->fence = handle;
+        other->use = Use::UNKNOWN;
+        other->result->status = Status::SUBMITTED;
+        fence.data_->submissions.at(0) = other;
+        const VSL_NAMESPACE::Completion previous{other->result};
+        EXPECT_THROW(phase.submit(), std::logic_error);
+        // 記録をend・破棄せずに残し、前の送信の終了を観測した後で送信できる。
+        EXPECT_EQ(phase.state, VSL_NAMESPACE::ComputePhase::State::WAIT_SUBMIT);
+        EXPECT_TRUE(manager.get_buffer().data_->recording);
+        EXPECT_EQ(previous.status(), Status::SUBMITTED);
+        native.getQueue(queue_family, 0).submit(vk::SubmitInfo{}, handle);
+        ASSERT_EQ(native.waitForFences(handle, true, UINT64_MAX), vk::Result::eSuccess);
+        EXPECT_EQ(phase.submit(), VSL_NAMESPACE::ComputePhase::SubmitResult::SUCCESS);
+        EXPECT_EQ(previous.status(), Status::COMPLETE);
+        EXPECT_TRUE(phase.completion().wait());
+    }
+
+    TEST_F(PhaseCompletionVulkanIntegrationTest, ReleaseDuringObservationDoesNotRereadAReassignedReceiver) {
+        auto manager = make_manager().independent(1);
+        const auto native = device.data_->device;
+        VSL_NAMESPACE::Completion cancelled;
+        {
+            VSL_NAMESPACE::ComputePhase phase(manager);
+            cancelled = phase.completion();
+            phase.cancel();
+        }
+        // wait()中のdeleterが同じCompletionへ別の結果を代入しても、観測を始めた結果を返す。
+        VSL_NAMESPACE::Completion observed;
+        observed = submit_with_release(manager, [&] { observed = cancelled; }, std::nullopt);
+        EXPECT_TRUE(observed.wait());
+        EXPECT_EQ(observed, cancelled);
+        // status()中のdeleterが観測元のCompletionを破棄しても、元の結果を返して終了する。
+        std::optional<VSL_NAMESPACE::Completion> holder;
+        holder = submit_with_release(manager, [&] { holder.reset(); }, std::nullopt);
+        native.waitIdle();
+        EXPECT_EQ(holder->status(), Status::COMPLETE);
+        EXPECT_FALSE(holder.has_value());
+        // fenceのreset中にdeleterがholderを別のfenceへ代入しても、入口のfenceだけをresetする。
+        VSL_NAMESPACE::SynchroManager synchronization(device);
+        const auto original = synchronization.create_fence("original", 1, true);
+        const auto replacement = synchronization.create_fence("replacement", 1, true);
+        auto receiver = original;
+        const auto tracked = submit_with_release(manager, [&] { receiver = replacement; }, receiver);
+        native.waitIdle();
+        receiver.reset();
+        EXPECT_EQ(receiver.data_, replacement.data_);
+        EXPECT_EQ(native.getFenceStatus(original.data_->fences.at(0)), vk::Result::eNotReady);
+        EXPECT_EQ(native.getFenceStatus(replacement.data_->fences.at(0)), vk::Result::eSuccess);
+        EXPECT_EQ(tracked.status(), Status::COMPLETE);
+    }
+
+    TEST_F(PhaseCompletionVulkanIntegrationTest, UnresolvedWorkKeepsItsStateUntilItsEndIsObservedOnTheDevice) {
+        const auto native = device.data_->device;
+        auto manager = make_manager().independent(2);
+        const auto pool = manager.data_->command_pool;
+        const auto commands = manager.data_->command_buffer->command_buffers;
+        // 破棄済みのfenceは検証layerがdriverを呼ばずに拒否するため、観測が常にエラーになる送信を作る。
+        const auto rejected = native.createFence({});
+        native.destroyFence(rejected);
+        std::array<VSL_NAMESPACE::Completion, 2> results;
+        std::array<std::weak_ptr<int>, 2> held;
+        {
+            auto& slots = manager.data_->command_buffer->submissions;
+            slots.resize(results.size());
+            for (std::size_t i = 0; i < slots.size(); ++i) {
+                auto work = VSL_NAMESPACE::impl::make_submission_work(device.data_);
+                work->fence = rejected;
+                work->use = Use::UNKNOWN;
+                work->result->status = Status::SUBMITTED;
+                auto owner = std::make_shared<int>(static_cast<int>(i));
+                held[i] = owner;
+                work->completion_resources.push_back(std::move(owner));
+                results[i] = VSL_NAMESPACE::Completion{work->result};
+                slots[i] = std::move(work);
+            }
+        }
+        expect_validation_abort("VUID-vkGetFenceStatus-fence-parameter");
+        // ringを破棄しても、device全体の完了後の観測エラーを投入されなかった証明にしない。
+        manager.data_.reset();
+        EXPECT_EQ(VSL_NAMESPACE::impl::unresolved_count(*device.data_), 2u);
+        for (std::size_t i = 0; i < results.size(); ++i) {
+            SCOPED_TRACE(i);
+            const auto work = results[i].data_->work.lock();
+            ASSERT_TRUE(work);
+            // Workの状態と、native command buffer・pool・保持をまとめたまま預ける。
+            EXPECT_TRUE(work->unresolved);
+            EXPECT_EQ(work->use, Use::UNKNOWN);
+            EXPECT_EQ(work->command_pool, pool);
+            EXPECT_EQ(work->command_buffer, commands.at(i));
+            EXPECT_EQ(work->device, device.data_);
+            // 観測のエラーは例外にし、結果と保持を変えない。
+            EXPECT_THROW(results[i].status(), std::runtime_error);
+            EXPECT_EQ(results[i].data_->status, Status::SUBMITTED);
+            EXPECT_FALSE(held[i].expired());
+        }
+        EXPECT_GE(validation_abort_count(), 2u);
+        // 観測できるfenceへ差し替える。slot 0は完了済み、slot 1は投入されなかった送信にする。
+        {
+            const auto complete = results[0].data_->work.lock();
+            complete->owned_fence = std::make_shared<vk::UniqueFence>(native.createFenceUnique(vk::FenceCreateInfo{.flags = vk::FenceCreateFlagBits::eSignaled}));
+            complete->fence = **complete->owned_fence;
+            const auto unsubmitted = results[1].data_->work.lock();
+            unsubmitted->owned_fence = std::make_shared<vk::UniqueFence>(native.createFenceUnique({}));
+            unsubmitted->fence = **unsubmitted->owned_fence;
+        }
+        // 以降の検証エラーは通常どおり失敗にする。
+        expect_validation_abort("");
+        // 完了を観測した送信は結果を確定し、Deviceから外してcommand bufferとpoolごと回収する。
+        EXPECT_TRUE(results[0].wait());
+        EXPECT_TRUE(held[0].expired());
+        EXPECT_TRUE(results[0].data_->work.expired());
+        EXPECT_EQ(VSL_NAMESPACE::impl::unresolved_count(*device.data_), 1u);
+        // 投入の成否が不明な送信は、fenceが未signalでも照会だけでは確定しない。
+        EXPECT_EQ(results[1].status(), Status::SUBMITTED);
+        EXPECT_FALSE(held[1].expired());
+        // device全体の完了を確認すると、signalされない送信は投入されなかったと確定して回収する。
+        make_manager().wait_idle();
+        EXPECT_EQ(results[1].status(), Status::CANCELLED);
+        EXPECT_TRUE(held[1].expired());
+        EXPECT_TRUE(results[1].data_->work.expired());
+        EXPECT_EQ(VSL_NAMESPACE::impl::unresolved_count(*device.data_), 0u);
+        EXPECT_EQ(pool.use_count(), 1);
+    }
+
+    TEST_F(PhaseCompletionVulkanIntegrationTest, RecordingWhoseNativeResetFailedIsNotReusedAsACommand) {
+        const auto native = device.data_->device;
+        // RESET_COMMAND_BUFFERを持たないpoolでは、個別のresetを検証layerが拒否して失敗を返す。
+        auto pool = std::make_shared<VSL_NAMESPACE::impl::CommandPoolImpl>();
+        pool->device = device.data_;
+        pool->command_pool = native.createCommandPool(vk::CommandPoolCreateInfo{.queueFamilyIndex = queue_family});
+        VSL_NAMESPACE::CommandBuffer ring(VSL_NAMESPACE::CommandPool{pool}, 1);
+        auto data = std::make_shared<VSL_NAMESPACE::impl::CommandManagerImpl>();
+        data->device = device.data_;
+        data->command_pool = pool;
+        data->command_buffer = ring.data_;
+        data->graphics_queue = data->present_queue = native.getQueue(queue_family, 0);
+        const VSL_NAMESPACE::CommandManager manager(data);
+        std::weak_ptr<int> held;
+        VSL_NAMESPACE::Completion cancelled;
+        {
+            RecordingWithoutReset phase(manager);
+            phase.begin_without_reset();
+            cancelled = phase.completion();
+            {
+                VSL_NAMESPACE::impl::CompletionRetention retention(ring, 1);
+                const auto owner = std::make_shared<int>(0);
+                held = owner;
+                retention.add(owner);
+                retention.commit();
+            }
+            expect_validation_abort("VUID-vkResetCommandBuffer-commandBuffer-00046");
+            phase.cancel();
+            EXPECT_EQ(validation_abort_count(), 1u);
+            // resetに失敗しても状態と結果を公開して保持を解放し、記録した内容をend・送信しない。
+            EXPECT_EQ(phase.state, VSL_NAMESPACE::ComputePhase::State::ERROR_);
+            EXPECT_FALSE(ring.data_->recording);
+            EXPECT_EQ(cancelled.status(), Status::CANCELLED);
+            EXPECT_TRUE(held.expired());
+            EXPECT_EQ(phase.submit(), VSL_NAMESPACE::ComputePhase::SubmitResult::FAILED);
+        }
+        // 次の記録は残った内容を引き継がない。resetに失敗した場合は記録を始めない。
+        expect_validation_abort("VUID-vkResetCommandBuffer-commandBuffer-00046");
+        EXPECT_THROW((VSL_NAMESPACE::ComputePhase(manager)), std::system_error);
+        EXPECT_EQ(validation_abort_count(), 1u);
+        EXPECT_FALSE(ring.data_->recording);
+        EXPECT_FALSE(ring.data_->recording_submission);
     }
 } // namespace
 

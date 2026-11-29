@@ -24,6 +24,7 @@
 #include <memory>
 #include <map>
 #include <any>
+#include <mutex>
 #include <set>
 
 namespace VSL_NAMESPACE {
@@ -79,6 +80,11 @@ namespace VSL_NAMESPACE::impl {
         uint32_t graphics_family = 0, present_family = 0;
         vk::Device device;
 
+        // 所有者を失う時点で使用の終了を確認できなかった送信。Workごと保持し、完了の観測で回収する。
+        // Workの侵入リストで、追加時に確保しない。各WorkがDeviceを保持するため、回収まで破棄されない。
+        std::mutex unresolved_mutex;
+        std::shared_ptr<SubmissionWork> unresolved_submissions;
+
         ~LogicalDeviceImpl();
     };
 
@@ -89,15 +95,50 @@ namespace VSL_NAMESPACE::impl {
         ~CommandPoolImpl();
     };
 
+    // Completionが観測する送信の結果。Workをweakに参照し、native fenceや資源を延命しない。
     struct SubmissionImpl {
+        Completion::Status status = Completion::Status::PENDING;
+        std::weak_ptr<SubmissionWork> work;
+        // CompletionObservationが要求した場合だけ作成し、結果の破棄後も終了状態を残す。
+        std::shared_ptr<Completion::Status> observed_status;
+        ~SubmissionImpl();
+    };
+
+    // GPUがWorkの実体を使い得るか。使用の終了を確認できない間はcommand bufferとfenceを再利用しない。
+    enum class SubmissionUse {
+        RECORDING,     // 送信前。
+        NOT_SUBMITTED, // 取消、またはqueueへ投入されなかった。
+        IN_FLIGHT,     // 投入済み。fenceで完了を確認する。
+        IDLE,          // fenceのsignalで完了した。
+        LOST,          // device lostで使用を終えた。GPU完了とは区別し、結果は取消にする。
+        UNKNOWN        // 投入の成否が不明。確認できるまで保持を続ける。
+    };
+
+    // 送信が使用する実体をGPU完了まで保持する。
+    // Phase・記録中のcontext・command ringの送信済みslotが所有し、結果をstrongに参照する。
+    // ringの破棄までに使用の終了を確認できない場合は、DeviceのunresolvedがWorkごと所有する。
+    struct SubmissionWork {
+        std::shared_ptr<SubmissionImpl> result = std::make_shared<SubmissionImpl>();
         std::shared_ptr<LogicalDeviceImpl> device;
         std::shared_ptr<vk::UniqueFence> owned_fence;
         std::shared_ptr<FenceImpl> external_fence;
         vk::Fence fence;
-        Completion::Status status = Completion::Status::PENDING;
-        std::shared_ptr<Completion::Status> observed_status;
+        SubmissionUse use = SubmissionUse::RECORDING;
+        // Completion::retain()とCommandBuffer::retain()の保持。Workの破棄まで残す。
         std::vector<std::shared_ptr<void>> resources;
-        ~SubmissionImpl();
+        // 使用の終了を確定した時点で回収する保持。control block単位で一度だけ登録する。
+        std::vector<std::shared_ptr<void>> completion_resources;
+        // ringの破棄時に引き取ったnative command bufferとpool。使用の終了を確認した後、Workの破棄で解放する。
+        std::shared_ptr<CommandPoolImpl> command_pool;
+        vk::CommandBuffer command_buffer;
+        // Deviceのunresolvedへの登録。
+        bool unresolved = false;
+        std::shared_ptr<SubmissionWork> unresolved_next;
+
+        SubmissionWork() = default;
+        // 破棄時に使用の終了を確認できない場合、状態を新しいWorkへ移してDeviceへ預ける。
+        SubmissionWork(SubmissionWork&&) = default;
+        ~SubmissionWork();
     };
 
     struct CommandBufferImpl {
@@ -106,11 +147,15 @@ namespace VSL_NAMESPACE::impl {
         std::uint32_t current_buffer_idx;
 
         std::vector<vk::CommandBuffer> command_buffers;
-        std::vector<std::shared_ptr<SubmissionImpl>> submissions;
-        std::shared_ptr<SubmissionImpl> recording_submission;
+        // 送信済みslot。前の送信の使用終了を確認するまで置き換えない。
+        std::vector<std::shared_ptr<SubmissionWork>> submissions;
+        // 記録中のcontext。
+        std::shared_ptr<SubmissionWork> recording_submission;
         std::optional<std::uint32_t> acquired_image_index;
         std::weak_ptr<SwapchainImpl> acquired_swapchain;
         bool recording = false;
+        // Phaseが記録しているslot。recordingの間だけ有効。
+        std::uint32_t recording_slot = 0;
 
         ~CommandBufferImpl();
     };
@@ -230,7 +275,8 @@ namespace VSL_NAMESPACE::impl {
         std::shared_ptr<LogicalDeviceImpl> device;
 
         std::vector<vk::Fence> fences;
-        std::vector<std::weak_ptr<SubmissionImpl>> submissions;
+        // fenceの再利用前に結果を保存するための追跡。送信を延命しない。
+        std::vector<std::weak_ptr<SubmissionWork>> submissions;
         ~FenceImpl();
     };
 

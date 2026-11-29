@@ -21,6 +21,7 @@ namespace VSL_NAMESPACE {
 
         bool wait(std::uint64_t timeout_ns = UINT64_MAX);
         bool wait(std::uint32_t target_idx, std::uint64_t timeout_ns = UINT64_MAX);
+        // 追跡中の送信の終了を確認できなければ、fenceを変更せずにstd::logic_errorを送出する。
         void reset();
         void reset(std::uint32_t target_idx);
         void destroy();

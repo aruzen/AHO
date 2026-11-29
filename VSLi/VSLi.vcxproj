@@ -146,6 +146,8 @@
     <ClCompile Include="VSL\src\vulkan\commands\image_upload.cpp" />
     <ClCompile Include="VSL\src\vulkan\commands\copy_buffer.cpp" />
     <ClInclude Include="VSL\src\private\VSL\operation\buffer_ops.hpp" />
+    <ClInclude Include="VSL\src\private\VSL\operation\submission_ops.hpp" />
+    <ClInclude Include="VSL\src\vulkan\submission.hpp" />
     <ClInclude Include="VSL\include\VSL\concepts.hpp" />
     <ClInclude Include="VSL\include\VSL\consteval_string.hpp" />
     <ClInclude Include="VSL\include\VSL\define.hpp" />
@@ -246,6 +248,8 @@
     <ClCompile Include="VSL\src\utils\string.cpp" />
     <ClCompile Include="VSL\src\vulkan\buffer.cpp" />
     <ClCompile Include="VSL\src\operation\buffer_ops.cpp" />
+    <ClCompile Include="VSL\src\operation\submission_ops.cpp" />
+    <ClCompile Include="VSL\src\vulkan\submission.cpp" />
     <ClCompile Include="VSL\src\vulkan\command.cpp" />
     <ClCompile Include="VSL\src\vulkan\resource_use.cpp" />
     <ClCompile Include="VSL\src\utils\typed_buffer_view.cpp" />

@@ -3,6 +3,8 @@
 #include <gtest/gtest.h>
 #include <VSL/vulkan/_pimpls.hpp>
 #include <VSL/vsl.hpp>
+#include <VSL/lifetime/direct.hpp>
+#include <VSL/operation/sync_ops.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -12,6 +14,8 @@
 #include <mutex>
 
 namespace vsl_test {
+    // native swapchainを持たない、記述だけのswapchain。headerと実体を一つの所有単位として作る。
+    vsl::impl::SwapchainRef metadata_swapchain(const vsl::LogicalDeviceAccessor& device);
 
     std::filesystem::path shader_path(const char* name);
     std::vector<char> read_binary(const std::filesystem::path& path);
@@ -280,4 +284,8 @@ namespace vsl_test {
         return false;
     }
 
+    inline vsl::impl::SwapchainRef metadata_swapchain(const vsl::LogicalDeviceAccessor& device) {
+        auto placed = vsl::lifetime::make_direct<vsl::impl::SwapchainImpl, vsl::operation::SwapchainRecipe>(vsl::impl::ResourceHeader{device.data_});
+        return vsl::impl::SwapchainRef(*placed.value, std::move(placed.owner));
+    }
 } // namespace vsl_test

@@ -203,7 +203,7 @@ namespace VSL_NAMESPACE {
         if (state != State::BEFORE_SETUP)
             return;
         if (!swapchain.data_ || !swapchain.data_->swap_chain ||
-            swapchain.data_->device != manager.data_->device)
+            swapchain.data_.owner()->device != manager.data_->device)
             throw std::invalid_argument("A swapchain is required");
         auto buffers = manager.data_->command_buffer;
         if (buffers->recording)
@@ -243,7 +243,7 @@ namespace VSL_NAMESPACE {
         begin();
         buffers->acquired_image_index = image_index;
         buffers->acquired_swapchain = swapchain.data_;
-        completion_.retain(swapchain.data_);
+        completion_.retain(swapchain.data_.owner());
     }
     std::uint32_t DefaultPhase::get_current_index() {
         return manager.get_current_buffer_idx();
@@ -290,7 +290,7 @@ namespace VSL_NAMESPACE {
             auto buffers = manager.data_->command_buffer;
             buffers->acquired_image_index = image_index;
             buffers->acquired_swapchain = swapchain.data_;
-            completion_.retain(swapchain.data_);
+            completion_.retain(swapchain.data_.owner());
             vk::ImageMemoryBarrier barrier{
                 .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::ePresentSrcKHR, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = swapchain.data_->swap_chain_images.at(image_index), .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
             buffers->command_buffers.at(frame_slot).pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eBottomOfPipe, {}, {}, {}, barrier);

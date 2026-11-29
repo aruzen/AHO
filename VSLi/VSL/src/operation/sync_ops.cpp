@@ -17,6 +17,14 @@ namespace VSL_NAMESPACE::operation {
         value.semaphores.clear();
     }
 
+    void SwapchainRecipe::Initialize(impl::SwapchainImpl&, impl::LogicalDeviceImpl&) noexcept {}
+
+    void SwapchainRecipe::Finalize(impl::SwapchainImpl& value, impl::LogicalDeviceImpl& device) noexcept {
+        if (value.swap_chain)
+            device.device.destroySwapchainKHR(value.swap_chain);
+        value.swap_chain = nullptr;
+    }
+
     void FenceRecipe::Initialize(impl::FenceImpl&, impl::LogicalDeviceImpl&) noexcept {}
 
     void FenceRecipe::Finalize(impl::FenceImpl& value, impl::LogicalDeviceImpl& device) noexcept {

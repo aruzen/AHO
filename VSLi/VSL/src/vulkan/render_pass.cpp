@@ -152,10 +152,10 @@ namespace VSL_NAMESPACE {
         }
     } // namespace
     RenderPass::RenderPass(SwapchainAccessor swapchain)
-        : RenderPass(LogicalDeviceAccessor{swapchain.data_ ? swapchain.data_->device : nullptr},
+        : RenderPass(LogicalDeviceAccessor{swapchain.data_ ? swapchain.data_.owner()->device : nullptr},
                      present_description(swapchain, false)) {}
     IDPickingRenderPass::IDPickingRenderPass(SwapchainAccessor swapchain) {
-        RenderPass pass(LogicalDeviceAccessor{swapchain.data_ ? swapchain.data_->device : nullptr},
+        RenderPass pass(LogicalDeviceAccessor{swapchain.data_ ? swapchain.data_.owner()->device : nullptr},
                         present_description(swapchain, true));
         data_ = pass.data_;
         picking_buffer.resize(swapchain.images.size());

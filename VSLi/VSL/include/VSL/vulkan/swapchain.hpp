@@ -9,7 +9,8 @@
 
 namespace VSL_NAMESPACE {
     struct SwapchainAccessor {
-        std::shared_ptr<impl::SwapchainImpl> data_;
+        // 解決済みの実体と所有単位。親Deviceはowner()->deviceから得る。
+        impl::SwapchainRef data_;
         std::vector<ImageAccessor> images;
 
         size_t get_swap_image_size();

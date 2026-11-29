@@ -14,6 +14,8 @@
     <ClInclude Include="VSL\src\private\VSL\lifetime\buffer_placement.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="VSL\src\vulkan\submission.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClCompile Include="VSL\src\vulkan\submission.cpp"><Filter>ソース ファイル</Filter></ClCompile>
+    <ClInclude Include="VSL\src\private\VSL\operation\image_ops.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
+    <ClCompile Include="VSL\src\operation\image_ops.cpp"><Filter>ソース ファイル</Filter></ClCompile>
     <ClInclude Include="VSL\include\VSL\vulkan\commands\image_readback.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClCompile Include="VSL\src\vulkan\commands\image_readback.cpp"><Filter>ソース ファイル</Filter></ClCompile>
     <Filter Include="ソース ファイル">

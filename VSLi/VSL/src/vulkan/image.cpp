@@ -8,6 +8,7 @@
 #include <utility>
 #include <stdexcept>
 #include "image_format.hpp"
+#include <VSL/operation/image_ops.hpp>
 #include <VSL/vulkan/phase.hpp>
 #include <VSL/vulkan/command.hpp>
 #include <VSL/vulkan/commands/change_image_barrier.hpp>
@@ -41,43 +42,8 @@ VSL_NAMESPACE::ImageAccessor::MakeImage(VSL_NAMESPACE::ImageType type,
     data_->samples = samples;
     data_->format = (vk::Format)format.type();
 
-    vk::ImageCreateInfo image_info;
-    image_info.imageType = vk::ImageType::e2D;
-    image_info.format = data_->format;
-    image_info.extent = vk::Extent3D{width, height, 1};
-    image_info.mipLevels = 1;
-    image_info.arrayLayers = count;
-    image_info.samples = static_cast<vk::SampleCountFlagBits>(samples);
-    image_info.tiling = vk::ImageTiling::eOptimal;
-    image_info.usage = (vk::ImageUsageFlagBits)type;
-    image_info.initialLayout = (vk::ImageLayout)layout;
-
-    auto image = device.data_->device.createImageUnique(image_info);
-
-    vk::MemoryRequirements mem_requirements = device.data_->device.getImageMemoryRequirements(*image);
-
-    vk::MemoryAllocateInfo alloc_info;
-    alloc_info.allocationSize = mem_requirements.size;
-    alloc_info.memoryTypeIndex = VSL_NAMESPACE::impl::helper::find_memory_type(device.data_, mem_requirements.memoryTypeBits,
-                                                                               (vk::MemoryPropertyFlagBits)prop);
-
-    data_->memory = device.data_->device.allocateMemory(alloc_info);
-
-    device.data_->device.bindImageMemory(*image, data_->memory, 0);
-    data_->image = image.release();
-
-    vk::ImageViewCreateInfo view_info;
-    view_info.image = data_->image;
-    view_info.viewType = count == 1 ? vk::ImageViewType::e2D : vk::ImageViewType::e2DArray;
-    view_info.format = (vk::Format)format.type();
-    ;
-    view_info.subresourceRange.aspectMask = impl::helper::image_aspects(data_->format);
-    view_info.subresourceRange.baseMipLevel = 0;
-    view_info.subresourceRange.levelCount = 1;
-    view_info.subresourceRange.baseArrayLayer = 0;
-    view_info.subresourceRange.layerCount = count;
-
-    data_->view = device.data_->device.createImageView(view_info);
+    operation::allocate_image(*data_, *device.data_, type, layout, prop);
+    operation::create_image_view(device.data_->device, *data_);
     return data_;
 }
 
@@ -96,11 +62,7 @@ bool VSL_NAMESPACE::ImageAccessor::copy_by_buffer(CommandManager manager, Buffer
 VSL_NAMESPACE::impl::ImageImpl::~ImageImpl() {
     if (!device)
         return;
-    device->device.destroy(view);
-    if (memory) {
-        device->device.destroy(image);
-        device->device.free(memory);
-    }
+    operation::destroy_image(device->device, *this);
 }
 VSL_NAMESPACE::data_format::Format VSL_NAMESPACE::ImageAccessor::get_format() const {
     const auto type = static_cast<data_format::FormatTypes>(data_->format);

@@ -20,11 +20,11 @@ VSL_NAMESPACE::exceptions::MemoryNotHostVisibleException::MemoryNotHostVisibleEx
                                                                                                                                                                     "This buffer's memory is not host-visible. Mapping is not allowed.",
                                                                                                                                                                     sourece) {}
 
-std::uint32_t VSL_NAMESPACE::impl::helper::find_memory_type(std::shared_ptr<VSL_NAMESPACE::impl::LogicalDeviceImpl> device, std::uint32_t type_filter,
+std::uint32_t VSL_NAMESPACE::impl::helper::find_memory_type(VSL_NAMESPACE::impl::LogicalDeviceImpl& device, std::uint32_t type_filter,
                                                             vk::MemoryPropertyFlags properties) {
-    if (not device->parent_device->mem_props.has_value())
-        device->parent_device->make_mem_props();
-    auto& mem_properties = device->parent_device->mem_props.value();
+    if (not device.parent_device->mem_props.has_value())
+        device.parent_device->make_mem_props();
+    auto& mem_properties = device.parent_device->mem_props.value();
     for (size_t i = 0; i < mem_properties.memoryTypeCount; i++) {
         if ((type_filter & (1 << i)) && (mem_properties.memoryTypes[i].propertyFlags & properties) == properties) {
             return i;

@@ -406,7 +406,7 @@ namespace VSL_NAMESPACE::impl {
             bool is_complete();
         };
 
-        std::uint32_t find_memory_type(std::shared_ptr<VSL_NAMESPACE::impl::LogicalDeviceImpl> device,
+        std::uint32_t find_memory_type(VSL_NAMESPACE::impl::LogicalDeviceImpl& device,
                                        std::uint32_t type_filter,
                                        vk::MemoryPropertyFlags properties);
         QueueFamilyIndices find_queue_families(vk::PhysicalDevice device, vk::SurfaceKHR surface);

@@ -150,6 +150,7 @@
     <ClInclude Include="VSL\src\private\VSL\lifetime\resource_arena.hpp" />
     <ClInclude Include="VSL\src\private\VSL\lifetime\buffer_placement.hpp" />
     <ClInclude Include="VSL\src\vulkan\submission.hpp" />
+    <ClInclude Include="VSL\src\private\VSL\operation\image_ops.hpp" />
     <ClInclude Include="VSL\include\VSL\concepts.hpp" />
     <ClInclude Include="VSL\include\VSL\consteval_string.hpp" />
     <ClInclude Include="VSL\include\VSL\define.hpp" />
@@ -254,6 +255,7 @@
     <ClCompile Include="VSL\src\operation\submission_ops.cpp" />
     <ClCompile Include="VSL\src\lifetime\resource_arena.cpp" />
     <ClCompile Include="VSL\src\vulkan\submission.cpp" />
+    <ClCompile Include="VSL\src\operation\image_ops.cpp" />
     <ClCompile Include="VSL\src\vulkan\command.cpp" />
     <ClCompile Include="VSL\src\vulkan\resource_use.cpp" />
     <ClCompile Include="VSL\src\utils\typed_buffer_view.cpp" />

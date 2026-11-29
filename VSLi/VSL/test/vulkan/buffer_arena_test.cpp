@@ -1,0 +1,199 @@
+#include "support/vulkan_fixture.hpp"
+#include "../../src/vulkan/submission.hpp"
+#include <VSL/lifetime/buffer_placement.hpp>
+#include <VSL/storage/layout.hpp>
+#include <VSL/vulkan/commands/copy_buffer.hpp>
+
+#include <array>
+#include <cstddef>
+#include <optional>
+
+namespace {
+    namespace lifetime = vsl::lifetime;
+    namespace storage = vsl::storage;
+
+    class BufferArenaVulkanIntegrationTest : public vsl_test::VulkanIntegrationTest {
+        bool validate_vulkan() const override;
+    };
+
+    using Native = vsl::Buffer<vsl::MemoryType::TRANSFER_SOURCE | vsl::MemoryType::TRANSFER_DESTINATION, vsl::MemoryProperty::HOST_VISIBLE>;
+
+    // 同じ型の2つのslotを並べた手書きの計画。
+    struct TwoBuffers {
+        std::array<storage::Slot, 2> slots;
+        lifetime::PublishedArena arena;
+        std::optional<lifetime::SlotKey<vsl::impl::BufferImpl>> first, second;
+    };
+
+    constexpr vsl::impl::BufferRequest REQUEST{.size = 4,
+                                               .usage = vsl::MemoryType::TRANSFER_SOURCE | vsl::MemoryType::TRANSFER_DESTINATION,
+                                               .properties = vsl::MemoryProperty::HOST_VISIBLE};
+
+    std::array<storage::Slot, 2> two_buffer_plan();
+    TwoBuffers make_two_buffers(const vsl::LogicalDeviceAccessor& device);
+    void write_bytes(vsl::BufferAccessor& buffer, std::array<std::byte, 4> bytes);
+    std::size_t retained(vsl::CommandManager& manager);
+
+    bool BufferArenaVulkanIntegrationTest::validate_vulkan() const {
+        return true;
+    }
+
+    std::array<storage::Slot, 2> two_buffer_plan() {
+        const auto layout = storage::plan_layout(std::array{storage::footprint_of<vsl::impl::BufferImpl>(), storage::footprint_of<vsl::impl::BufferImpl>()});
+        if (!layout)
+            throw std::logic_error("Buffer plan failed");
+        return layout->slots;
+    }
+
+    TwoBuffers make_two_buffers(const vsl::LogicalDeviceAccessor& device) {
+        TwoBuffers result{.slots = two_buffer_plan()};
+        auto builder = lifetime::ArenaBuilder::Create(device.data_, result.slots);
+        if (!builder)
+            throw std::logic_error("Buffer arena reservation failed");
+        const auto first = lifetime::emplace_buffer(*builder, 0, REQUEST);
+        const auto second = lifetime::emplace_buffer(*builder, 1, REQUEST);
+        if (!first || !second)
+            throw std::logic_error("Buffer arena construction failed");
+        auto published = std::move(*builder).publish();
+        if (!published)
+            throw std::logic_error("Buffer arena publication failed");
+        result.arena = std::move(*published);
+        result.first = *first;
+        result.second = *second;
+        return result;
+    }
+
+    void write_bytes(vsl::BufferAccessor& buffer, std::array<std::byte, 4> bytes) {
+        buffer.data().write(bytes);
+    }
+
+    std::size_t retained(vsl::CommandManager& manager) {
+        const auto work = manager.get_buffer().data_->recording_submission;
+        return work ? work->completion_resources.size() : 0;
+    }
+
+    TEST_F(BufferArenaVulkanIntegrationTest, SlotsOfOnePlanAreDistinctBuffersSharingOneOwner) {
+        auto buffers = make_two_buffers(device);
+        const auto first = lifetime::buffer_ref(buffers.arena, *buffers.first);
+        const auto second = lifetime::buffer_ref(buffers.arena, *buffers.second);
+        ASSERT_TRUE(first && second);
+        EXPECT_NE(first.get(), second.get());
+        EXPECT_NE(first->buffer, second->buffer);
+        EXPECT_EQ(first.owner(), second.owner());
+        EXPECT_NE(first.use_state(), second.use_state());
+
+        const vsl::BufferAccessor accessor(first);
+        EXPECT_EQ(accessor.get_device().data_, device.data_);
+        EXPECT_EQ(accessor.requested_size(), REQUEST.size);
+        // 空のarenaでは解決しない。
+        EXPECT_FALSE(lifetime::buffer_ref(lifetime::PublishedArena{}, *buffers.first));
+    }
+
+    TEST_F(BufferArenaVulkanIntegrationTest, StaticBlockBorrowsTheSameEntitiesAsTheDynamicKeys) {
+        auto buffers = make_two_buffers(device);
+        const auto block = buffers.arena.block(buffers.slots);
+        ASSERT_TRUE(block);
+        auto& first = block->at<vsl::impl::BufferImpl>(buffers.slots[0].offset);
+        auto& second = block->at<vsl::impl::BufferImpl>(buffers.slots[1].offset);
+        EXPECT_EQ(&first, lifetime::buffer_ref(buffers.arena, *buffers.first).get());
+        EXPECT_EQ(&second, lifetime::buffer_ref(buffers.arena, *buffers.second).get());
+        EXPECT_EQ(lifetime::buffer_ref(buffers.arena, first).owner(), buffers.arena.owner());
+
+        auto other = buffers.slots;
+        other[1].offset += other[1].alignment;
+        EXPECT_EQ(buffers.arena.block(other).error(), lifetime::LifetimeError::PLAN_MISMATCH);
+    }
+
+    TEST_F(BufferArenaVulkanIntegrationTest, CopiesAcrossPlacementsRetainTheArenaOnce) {
+        auto manager = make_manager();
+        auto buffers = make_two_buffers(device);
+        vsl::BufferAccessor slot_a(lifetime::buffer_ref(buffers.arena, *buffers.first));
+        vsl::BufferAccessor slot_b(lifetime::buffer_ref(buffers.arena, *buffers.second));
+        Native source(device, 4), destination(device, 4);
+        write_bytes(source, {std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}});
+        write_bytes(destination, {});
+        vsl::Completion result;
+        {
+            auto phase = manager.start_phase<vsl::ComputePhase>();
+            phase << vsl::command::CopyBuffer(&source, &slot_a, 4, 0, 0, true) << vsl::command::CopyBuffer(&slot_a, &slot_b, 4, 0, 0, true)
+                  << vsl::command::CopyBuffer(&slot_b, &destination, 4, 0, 0, true);
+            // 単独配置2つとarena 1つ。同じarenaの2つのslotは保持を共有する。
+            EXPECT_EQ(retained(manager), 3u);
+            EXPECT_TRUE(slot_a.backend().use_state()->busy());
+            EXPECT_TRUE(slot_b.backend().use_state()->busy());
+            result = phase.completion();
+            ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        }
+        ASSERT_TRUE(result.wait());
+        const auto bytes = destination.data().read(4);
+        EXPECT_EQ(bytes[0], std::byte{1});
+        EXPECT_EQ(bytes[3], std::byte{4});
+        EXPECT_FALSE(slot_a.backend().use_state()->busy());
+    }
+
+    TEST_F(BufferArenaVulkanIntegrationTest, RecordedCommandsKeepTheArenaOnlyUntilGpuCompletion) {
+        auto manager = make_manager();
+        std::weak_ptr<vsl::impl::ResourceHeader> owner;
+        vsl::Completion result;
+        {
+            auto phase = manager.start_phase<vsl::ComputePhase>();
+            {
+                auto buffers = make_two_buffers(device);
+                owner = buffers.arena.owner();
+                vsl::BufferAccessor slot_a(lifetime::buffer_ref(buffers.arena, *buffers.first));
+                vsl::BufferAccessor slot_b(lifetime::buffer_ref(buffers.arena, *buffers.second));
+                phase << vsl::command::CopyBuffer(&slot_a, &slot_b, 4);
+            }
+            // arenaとAccessorを手放しても、記録中のWorkが保持する。
+            EXPECT_FALSE(owner.expired());
+            result = phase.completion();
+            ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        }
+        EXPECT_FALSE(owner.expired());
+        ASSERT_TRUE(result.wait());
+        // 結果を持ち続けても、GPUの使用を終えたarenaは回収する。
+        EXPECT_TRUE(owner.expired());
+    }
+
+    TEST_F(BufferArenaVulkanIntegrationTest, CancelledRecordingReleasesTheArena) {
+        auto manager = make_manager();
+        std::weak_ptr<vsl::impl::ResourceHeader> owner;
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        {
+            auto buffers = make_two_buffers(device);
+            owner = buffers.arena.owner();
+            vsl::BufferAccessor slot_a(lifetime::buffer_ref(buffers.arena, *buffers.first));
+            vsl::BufferAccessor slot_b(lifetime::buffer_ref(buffers.arena, *buffers.second));
+            phase << vsl::command::CopyBuffer(&slot_a, &slot_b, 4);
+        }
+        ASSERT_FALSE(owner.expired());
+        phase.cancel();
+        EXPECT_TRUE(owner.expired());
+    }
+
+    TEST_F(BufferArenaVulkanIntegrationTest, FailedConstructionRollsBackAndTheRegionCanBeRebuilt) {
+        const auto slots = two_buffer_plan();
+        auto builder = lifetime::ArenaBuilder::Create(device.data_, slots);
+        ASSERT_TRUE(builder);
+        ASSERT_TRUE(lifetime::emplace_buffer(*builder, 0, REQUEST));
+        // 不正な要求は構築前に拒否し、構築済みのslotは残る。
+        EXPECT_THROW(lifetime::emplace_buffer(*builder, 1, {.size = 0, .usage = REQUEST.usage}), std::invalid_argument);
+        EXPECT_EQ(builder->constructed(), 1u);
+        EXPECT_EQ(lifetime::emplace_buffer(*builder, 0, REQUEST).error(), lifetime::LifetimeError::ALREADY_CONSTRUCTED);
+        EXPECT_EQ(std::move(*builder).publish().error(), lifetime::LifetimeError::INCOMPLETE);
+        // 巻き戻すと同じ領域へ最初から構築できる。
+        ASSERT_TRUE(builder->rollback());
+        EXPECT_EQ(builder->constructed(), 0u);
+        ASSERT_TRUE(lifetime::emplace_buffer(*builder, 0, REQUEST));
+        const auto second = lifetime::emplace_buffer(*builder, 1, REQUEST);
+        ASSERT_TRUE(second);
+        auto arena = std::move(*builder).publish();
+        ASSERT_TRUE(arena);
+        EXPECT_TRUE(lifetime::buffer_ref(*arena, *second));
+    }
+
+    TEST_F(BufferArenaVulkanIntegrationTest, ArenaRequiresADevice) {
+        const auto slots = two_buffer_plan();
+        EXPECT_THROW(lifetime::ArenaBuilder::Create({}, slots), std::invalid_argument);
+    }
+} // namespace

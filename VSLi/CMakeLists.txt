@@ -54,6 +54,9 @@ add_library(VSL STATIC
         VSL/src/operation/buffer_ops.cpp
         VSL/src/private/VSL/operation/buffer_ops.hpp
         VSL/src/operation/submission_ops.cpp
+        VSL/src/lifetime/resource_arena.cpp
+        VSL/src/private/VSL/lifetime/resource_arena.hpp
+        VSL/src/private/VSL/lifetime/buffer_placement.hpp
         VSL/src/private/VSL/operation/submission_ops.hpp
         VSL/src/vulkan/swapchain.cpp
         VSL/src/vulkan/commands/copy_image_to_buffer.cpp

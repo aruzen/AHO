@@ -2,7 +2,19 @@
 
 #include "../vulkan/image_format.hpp"
 
+#include <bit>
+#include <cstdint>
+#include <stdexcept>
+
 namespace VSL_NAMESPACE::operation {
+    void ImageRecipe::Validate(const Request& request) {
+        if (!request.width || !request.height || !request.count || request.format == vk::Format::eUndefined)
+            throw std::invalid_argument("Invalid image extent/format");
+        const auto samples = static_cast<std::uint32_t>(request.samples);
+        if (!std::has_single_bit(samples) || samples > 64)
+            throw std::invalid_argument("Invalid image sample count");
+    }
+
     void ImageRecipe::Initialize(impl::ImageImpl& value, impl::LogicalDeviceImpl& device) {
         allocate_image(value, device, value.usage, value.layout, value.properties);
         create_image_view(device.device, value);
@@ -12,6 +24,11 @@ namespace VSL_NAMESPACE::operation {
         destroy_image(device.device, value);
     }
 
+    void SwapchainImageRecipe::Validate(const Request& request) {
+        if (!request.image || !request.swapchain || !request.width || !request.height || request.format == vk::Format::eUndefined)
+            throw std::invalid_argument("Invalid swapchain image request");
+    }
+
     void SwapchainImageRecipe::Initialize(impl::ImageImpl& value, impl::LogicalDeviceImpl& device) {
         create_image_view(device.device, value);
     }
@@ -19,6 +36,12 @@ namespace VSL_NAMESPACE::operation {
     void SwapchainImageRecipe::Finalize(impl::ImageImpl& value, impl::LogicalDeviceImpl& device) noexcept {
         // memoryを持たない実体ではnative Imageを破棄せず、viewだけを破棄する。
         destroy_image(device.device, value);
+    }
+
+    void SamplerRecipe::Validate(const Request& request) {
+        if (request.sampling < SamplingMode::NEAREST || request.sampling > SamplingMode::LINEAR ||
+            request.edge < EdgeMode::REPEAT || request.edge > EdgeMode::MIRROR_CLAMP_TO_EDGE)
+            throw std::invalid_argument("Invalid sampler request");
     }
 
     void SamplerRecipe::Initialize(impl::SamplerImpl& value, impl::LogicalDeviceImpl& device) {

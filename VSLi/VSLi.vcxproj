@@ -153,7 +153,7 @@
     <ClInclude Include="VSL\src\private\VSL\operation\pipeline_ops.hpp" />
     <ClInclude Include="VSL\src\private\VSL\operation\sync_ops.hpp" />
     <ClInclude Include="VSL\src\private\VSL\lifetime\resource_arena.hpp" />
-    <ClInclude Include="VSL\src\private\VSL\lifetime\buffer_placement.hpp" />
+    <ClInclude Include="VSL\src\private\VSL\lifetime\resource_placement.hpp" />
     <ClInclude Include="VSL\src\vulkan\submission.hpp" />
     <ClInclude Include="VSL\src\private\VSL\operation\image_ops.hpp" />
     <ClInclude Include="VSL\include\VSL\concepts.hpp" />

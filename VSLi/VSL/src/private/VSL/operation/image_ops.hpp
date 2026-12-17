@@ -8,15 +8,30 @@ namespace VSL_NAMESPACE::operation {
     // lifetime::construct_with/destroy_withへ渡すrecipe。contextは親Device。
     // 実体は要求値から構築しておく。Finalizeは部分初期化の状態からも呼ばれ、作成済みのnative資源だけを回収する。
     struct ImageRecipe {
+        using Impl = impl::ImageImpl;
+        using Ref = impl::ImageRef;
+        using Request = impl::ImageRequest;
+        // 空の大きさ・未定義の形式・不正なsample数を拒否する。
+        static void Validate(const Request& request);
         static void Initialize(impl::ImageImpl& value, impl::LogicalDeviceImpl& device);
         static void Finalize(impl::ImageImpl& value, impl::LogicalDeviceImpl& device) noexcept;
     };
     // swapchainから借用したnative Imageにviewだけを作る。破棄はviewだけを行う。
     struct SwapchainImageRecipe {
+        using Impl = impl::ImageImpl;
+        using Ref = impl::ImageRef;
+        using Request = impl::SwapchainImageRequest;
+        // 借用元のswapchainとnative Image、大きさ、形式がそろわない要求を拒否する。
+        static void Validate(const Request& request);
         static void Initialize(impl::ImageImpl& value, impl::LogicalDeviceImpl& device);
         static void Finalize(impl::ImageImpl& value, impl::LogicalDeviceImpl& device) noexcept;
     };
     struct SamplerRecipe {
+        using Impl = impl::SamplerImpl;
+        using Ref = impl::SamplerRef;
+        using Request = impl::SamplerRequest;
+        // 定義のない列挙値を拒否する。
+        static void Validate(const Request& request);
         static void Initialize(impl::SamplerImpl& value, impl::LogicalDeviceImpl& device);
         static void Finalize(impl::SamplerImpl& value, impl::LogicalDeviceImpl& device) noexcept;
     };

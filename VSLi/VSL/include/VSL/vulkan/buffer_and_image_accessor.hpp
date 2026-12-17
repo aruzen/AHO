@@ -219,6 +219,20 @@ namespace VSL_NAMESPACE {
             bool operator==(const ResourceRef& other) const noexcept { return _impl == other._impl; }
         };
 
+        // 所有単位を延命しない参照。lockで所有単位が生きていればResourceRefを返し、そうでなければ空を返す。
+        template<class T>
+        class WeakResourceRef {
+            T* _impl = nullptr;
+            std::weak_ptr<ResourceHeader> _owner;
+
+        public:
+            WeakResourceRef() = default;
+            WeakResourceRef(const ResourceRef<T>& source) noexcept : _impl(source.get()), _owner(source.owner()) {}
+            ResourceRef<T> lock() const noexcept;
+            void reset() noexcept;
+            bool expired() const noexcept { return _owner.expired(); }
+        };
+
         // Bufferの参照。物理世代の使用状態を併せて返す。
         class BufferRef : public ResourceRef<BufferImpl> {
         public:
@@ -238,6 +252,19 @@ namespace VSL_NAMESPACE {
         using CommandPoolRef = ResourceRef<CommandPoolImpl>;
         using SemaphoreRef = ResourceRef<SemaphoreImpl>;
         using FenceRef = ResourceRef<FenceImpl>;
+        using SwapchainRef = ResourceRef<SwapchainImpl>;
+
+        template<class T>
+        ResourceRef<T> WeakResourceRef<T>::lock() const noexcept {
+            auto owner = _owner.lock();
+            return owner ? ResourceRef<T>(*_impl, std::move(owner)) : ResourceRef<T>{};
+        }
+
+        template<class T>
+        void WeakResourceRef<T>::reset() noexcept {
+            _impl = nullptr;
+            _owner.reset();
+        }
 
         template<class T>
         ResourceRef<T>& ResourceRef<T>::operator=(ResourceRef&& other) noexcept {

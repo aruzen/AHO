@@ -4,7 +4,7 @@
 #include <VSL/vulkan/buffer_and_image_accessor.hpp>
 #include <VSL/vulkan/phase.hpp>
 #include <VSL/vulkan/commands/copy_image_to_buffer.hpp>
-#include <VSL/lifetime/direct.hpp>
+#include <VSL/lifetime/resource_placement.hpp>
 #include <VSL/operation/buffer_ops.hpp>
 
 #include <source_location>
@@ -178,11 +178,7 @@ std::shared_ptr<VSL_NAMESPACE::ResourceUseState> VSL_NAMESPACE::impl::BufferRef:
 VSL_NAMESPACE::impl::BufferRef
 VSL_NAMESPACE::BufferAccessor::MakeBuffer(LogicalDeviceAccessor device, size_t size, MemoryType mem_type,
                                           MemoryProperty mem_property, SharingMode sharing_mode) {
-    operation::validate_buffer_request(device.data_.get(), size, mem_type);
-    const impl::BufferRequest request{.size = size, .usage = mem_type, .properties = mem_property, .sharing = sharing_mode};
-    // 初期化途中の例外では、作成済みのnative資源を同じrecipeで回収してから再送出する。
-    auto placed = lifetime::make_direct<impl::BufferImpl, operation::BufferRecipe>(impl::ResourceHeader{device.data_}, request);
-    return impl::BufferRef(*placed.value, std::move(placed.owner));
+    return lifetime::make_resource<operation::BufferRecipe>(std::move(device.data_), {.size = size, .usage = mem_type, .properties = mem_property, .sharing = sharing_mode});
 }
 
 void VSL_NAMESPACE::BufferAccessor::FlushBuffer(LocalBufferHolder& holder, MemoryType, MemoryProperty mem_property, SharingMode) {

@@ -6,14 +6,15 @@
 // 公開facadeと寿命管理から独立したBufferのnative操作。
 // 親ownerはたどらず、引数で渡したDeviceを使う。引数の検査・親の設定・資源保持は呼び出し側で行う。
 namespace VSL_NAMESPACE::operation {
-    // Bufferの生成入口で共通の前提。空Device・size 0・usageなしを拒否する。
-    // 単独配置とarenaの両方が、実体の構築より前に呼ぶ。
-    void validate_buffer_request(const impl::LogicalDeviceImpl* device, std::size_t size, MemoryType mem_type);
-
     // lifetime::construct_with/destroy_withへ渡すBufferのrecipe。contextは親Device。
     // 実体はsize・usage・要求properties・sharingを設定した状態で構築しておく。
     // Finalizeは部分初期化の状態からも呼ばれ、作成済みのnative資源だけを回収する。
     struct BufferRecipe {
+        using Impl = impl::BufferImpl;
+        using Ref = impl::BufferRef;
+        using Request = impl::BufferRequest;
+        // size 0とusageなしを拒否する。
+        static void Validate(const Request& request);
         static void Initialize(impl::BufferImpl& value, impl::LogicalDeviceImpl& device);
         static void Finalize(impl::BufferImpl& value, impl::LogicalDeviceImpl& device) noexcept;
     };

@@ -8,10 +8,9 @@
 #include <VSL/vulkan/buffer_and_image_accessor.hpp>
 #include <VSL/vulkan/command.hpp>
 #include <VSL/operation/image_ops.hpp>
-#include <VSL/lifetime/resource_arena.hpp>
+#include <VSL/lifetime/resource_placement.hpp>
 #include <VSL/lifetime/direct.hpp>
 #include <VSL/operation/sync_ops.hpp>
-#include <VSL/storage/layout.hpp>
 #include "swapchain_sharing.hpp"
 
 #undef max
@@ -136,28 +135,14 @@ VSL_NAMESPACE::Swapchain::Swapchain(VSL_NAMESPACE::LogicalDeviceAccessor device,
     data_->swap_chain_extent = data_->extent;
 
     // 同じswapchainのImageは寿命が揃うため、一つのarenaへまとめて置く。native Imageは借用し、viewだけを作る。
-    const auto count = data_->swap_chain_images.size();
-    const std::vector<storage::Footprint> footprints(count, storage::footprint_of<impl::ImageImpl>());
-    std::vector<storage::Slot> slots(count);
-    if (!storage::plan_layout(footprints, slots))
-        throw std::length_error("Swapchain image arena layout overflow");
-    auto builder = lifetime::ArenaBuilder::Create(device.data_, slots);
-    if (!builder)
-        throw std::length_error("Swapchain image arena reservation failed");
-    for (size_t i = 0; i < count; i++) {
-        const impl::SwapchainImageRequest request{.image = data_->swap_chain_images[i], .swapchain = data_, .usage = usage, .width = data_->swap_chain_extent.width, .height = data_->swap_chain_extent.height, .format = data_->swap_chain_image_format};
-        if (!builder->emplace<impl::ImageImpl, operation::SwapchainImageRecipe>(i, request))
-            throw std::logic_error("Swapchain image arena construction order");
-    }
-    auto arena = std::move(*builder).publish();
-    if (!arena)
-        throw std::logic_error("Swapchain image arena publication failed");
-    const auto block = arena->block(slots);
-    if (!block)
-        throw std::logic_error("Swapchain image arena plan mismatch");
-    images.resize(count);
-    for (size_t i = 0; i < count; i++)
-        images[i].data_ = impl::ImageRef(block->at<impl::ImageImpl>(slots[i].offset), arena->owner());
+    std::vector<impl::SwapchainImageRequest> requests;
+    requests.reserve(data_->swap_chain_images.size());
+    for (const auto image : data_->swap_chain_images)
+        requests.push_back({.image = image, .swapchain = data_, .usage = usage, .width = data_->swap_chain_extent.width, .height = data_->swap_chain_extent.height, .format = data_->swap_chain_image_format});
+    auto placed_images = lifetime::place_resources<operation::SwapchainImageRecipe>(device.data_, requests);
+    images.resize(placed_images.size());
+    for (size_t i = 0; i < placed_images.size(); i++)
+        images[i].data_ = std::move(placed_images[i]);
 }
 
 size_t VSL_NAMESPACE::SwapchainAccessor::get_swap_image_size() {

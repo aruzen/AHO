@@ -1,6 +1,12 @@
 #include "support/compute_fixture.hpp"
 #include "support/scoped_environment.hpp"
+#include <VSL/lifetime/resource_placement.hpp>
+#include <VSL/operation/buffer_ops.hpp>
+#include <VSL/operation/image_ops.hpp>
+#include <VSL/storage/layout.hpp>
 #include <VSL/utils/typed_safe_resource.hpp>
+#include <array>
+#include <span>
 namespace {
     enum class ImageReadBarrierMode {
         AUTOMATIC,
@@ -14,12 +20,21 @@ namespace {
     vsl::command::ChangeImageBarrier make_shader_read_barrier(ImageReadBarrierMode mode, const SampledImage& image);
 
     using DescriptorVulkanIntegrationTest = vsl_test::ComputeVulkanIntegrationTest;
-    class DescriptorImageBarrierVulkanIntegrationTest : public vsl_test::ComputeVulkanIntegrationTest,
-                                                        public testing::WithParamInterface<ImageReadBarrierMode> {
+    constexpr std::array<std::uint8_t, 4> TEXEL{37, 83, 131, 255};
+
+    class DescriptorImageReadVulkanIntegrationTest : public vsl_test::ComputeVulkanIntegrationTest {
         vsl_test::ScopedEnvironment _synchronization{"VK_LAYER_VALIDATE_SYNC", "1"};
         vsl_test::ScopedEnvironment _shader_accesses{"VK_LAYER_SYNCVAL_SHADER_ACCESSES_HEURISTIC", "1"};
         bool validate_vulkan() const override;
+
+    protected:
+        // uploadの内容をstorage imageとsampled imageへ転送し、compute shaderが両方から読んだ値を確認する。
+        void expect_images_read(vsl::ImageAccessor storage, vsl::ImageAccessor sampled, vsl::SamplerAccessor sampler,
+                                vsl::BufferAccessor& upload, vsl::command::ChangeImageBarrier shader_read);
     };
+
+    class DescriptorImageBarrierVulkanIntegrationTest : public DescriptorImageReadVulkanIntegrationTest,
+                                                        public testing::WithParamInterface<ImageReadBarrierMode> {};
 
     class DescriptorOwnershipVulkanIntegrationTest : public vsl_test::VulkanIntegrationTest {
         bool validate_vulkan() const override;
@@ -44,7 +59,7 @@ namespace {
         throw std::logic_error("Unknown shader read barrier mode");
     }
 
-    bool DescriptorImageBarrierVulkanIntegrationTest::validate_vulkan() const {
+    bool DescriptorImageReadVulkanIntegrationTest::validate_vulkan() const {
         return true;
     }
 
@@ -154,7 +169,8 @@ namespace {
 } // namespace
 #include "support/image_transfer_fixture.hpp"
 namespace {
-    TEST_P(DescriptorImageBarrierVulkanIntegrationTest, ImageAndCombinedSamplerUpdatesReachComputeShader) {
+    void DescriptorImageReadVulkanIntegrationTest::expect_images_read(vsl::ImageAccessor storage, vsl::ImageAccessor sampled, vsl::SamplerAccessor sampler,
+                                                                      vsl::BufferAccessor& upload, vsl::command::ChangeImageBarrier shader_read) {
         using namespace vsl::graphic_resource;
         pipeline.reset();
         layout.reset();
@@ -171,19 +187,13 @@ namespace {
         } reclaim{image_pool};
         ASSERT_EQ(allocated.size(), 1u);
         resource = allocated.front();
-        using StorageImage = vsl::Image<vsl::ImageType::STORAGE | vsl::ImageType::TRANSFER_DST>;
-        StorageImage storage(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
-        SampledImage sampled(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
-        vsl::Sampler sampler(device, vsl::SamplingMode::NEAREST, vsl::EdgeMode::CLAMP_TO_EDGE);
-        const std::array<std::uint8_t, 4> texel{37, 83, 131, 255};
-        vsl::StagingBuffer<vsl::MemoryType::TRANSFER_SOURCE> upload(device, texel);
         shader.emplace(device, vsl_test::shader_path("images.comp.spv"));
         layout.emplace(device, vsl::pipeline_layout::ShaderGroup("images", {*shader}),
                        vsl::pipeline_layout::ResourceBinding{{*binding}});
         pipeline.emplace(*layout);
         resource.update(&*output);
         resource.update(storage, 1);
-        resource.update(vsl::ImageAccessor{sampled}, sampler, 2, Type::COMBINED_IMAGE_SAMPLER);
+        resource.update(sampled, sampler, 2, Type::COMBINED_IMAGE_SAMPLER);
         auto manager = make_manager();
         {
             auto phase = manager.start_phase<vsl::ComputePhase>();
@@ -210,7 +220,7 @@ namespace {
             change(sampled, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal, {},
                    vk::AccessFlagBits::eTransferWrite);
             phase << vsl::command::CopyBufferToImage(sampled, &upload, vsl::ImageLayout::TRANSFER_DST_OPTIMAL);
-            phase << make_shader_read_barrier(GetParam(), sampled);
+            phase << shader_read;
             phase << *pipeline << vsl::command::BindGraphicResource(resource, BindingDestination::COMPUTE)
                   << vsl::command::Dispatch(1, 1, 1);
             vk::MemoryBarrier barrier{};
@@ -224,7 +234,54 @@ namespace {
         auto mapped = output->data(2 * sizeof(std::uint32_t));
         std::array<std::uint32_t, 2> actual{};
         std::memcpy(actual.data(), mapped.data, sizeof(actual));
-        EXPECT_EQ(actual, (std::array<std::uint32_t, 2>{37, 83}));
+        EXPECT_EQ(actual, (std::array<std::uint32_t, 2>{TEXEL[0], TEXEL[1]}));
+    }
+
+    TEST_P(DescriptorImageBarrierVulkanIntegrationTest, ImageAndCombinedSamplerUpdatesReachComputeShader) {
+        using StorageImage = vsl::Image<vsl::ImageType::STORAGE | vsl::ImageType::TRANSFER_DST>;
+        StorageImage storage(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
+        SampledImage sampled(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
+        vsl::Sampler sampler(device, vsl::SamplingMode::NEAREST, vsl::EdgeMode::CLAMP_TO_EDGE);
+        vsl::StagingBuffer<vsl::MemoryType::TRANSFER_SOURCE> upload(device, TEXEL);
+        expect_images_read(storage, sampled, sampler, upload, make_shader_read_barrier(GetParam(), sampled));
+    }
+
+    // 型の異なる資源を一つのarenaへ置き、単独生成と同じ転送・barrier・descriptor経路で使う。
+    TEST_F(DescriptorImageReadVulkanIntegrationTest, MixedArenaResourcesReachComputeShader) {
+        namespace lifetime = vsl::lifetime;
+        namespace operation = vsl::operation;
+        namespace storage = vsl::storage;
+        using enum vsl::ImageType;
+        constexpr auto plan = storage::plan_layout(std::array{storage::footprint_of<vsl::impl::BufferImpl>(), storage::footprint_of<vsl::impl::ImageImpl>(),
+                                                              storage::footprint_of<vsl::impl::ImageImpl>(), storage::footprint_of<vsl::impl::SamplerImpl>()});
+        static_assert(plan);
+        auto builder = lifetime::ArenaBuilder::Create(device.data_, plan->slots);
+        ASSERT_TRUE(builder);
+        const auto image_request = [](vsl::ImageType usage) {
+            return vsl::impl::ImageRequest{.usage = usage, .properties = vsl::MemoryProperty::DEVICE_LOCAL, .width = 1, .height = 1, .format = vk::Format::eR8G8B8A8Unorm};
+        };
+        ASSERT_TRUE(lifetime::emplace_resource<operation::BufferRecipe>(*builder, 0, {.size = sizeof(TEXEL), .usage = vsl::MemoryType::TRANSFER_SOURCE, .properties = vsl::MemoryProperty::HOST_VISIBLE}));
+        ASSERT_TRUE(lifetime::emplace_resource<operation::ImageRecipe>(*builder, 1, image_request(STORAGE | TRANSFER_DST)));
+        // 単独生成と同じ検査で構築前に拒否し、構築済みのslotは変えない。
+        EXPECT_THROW(lifetime::emplace_resource<operation::ImageRecipe>(*builder, 2, {}), std::invalid_argument);
+        EXPECT_EQ(builder->constructed(), 2u);
+        ASSERT_TRUE(lifetime::emplace_resource<operation::ImageRecipe>(*builder, 2, image_request(SAMPLED | TRANSFER_DST)));
+        EXPECT_THROW(lifetime::emplace_resource<operation::SamplerRecipe>(*builder, 3, {static_cast<vsl::SamplingMode>(-1)}), std::invalid_argument);
+        ASSERT_TRUE(lifetime::emplace_resource<operation::SamplerRecipe>(*builder, 3, {vsl::SamplingMode::NEAREST, vsl::EdgeMode::CLAMP_TO_EDGE}));
+        auto arena = std::move(*builder).publish();
+        ASSERT_TRUE(arena);
+        const auto block = arena->block(plan->slots);
+        ASSERT_TRUE(block);
+
+        vsl::BufferAccessor upload(lifetime::resource_ref<vsl::impl::BufferRef>(*arena, block->at<vsl::impl::BufferImpl>(plan->slots[0].offset)));
+        upload.data().write(std::as_bytes(std::span(TEXEL)));
+        const vsl::ImageAccessor stored{lifetime::resource_ref<vsl::impl::ImageRef>(*arena, block->at<vsl::impl::ImageImpl>(plan->slots[1].offset))};
+        const vsl::ImageAccessor sampled{lifetime::resource_ref<vsl::impl::ImageRef>(*arena, block->at<vsl::impl::ImageImpl>(plan->slots[2].offset))};
+        const vsl::SamplerAccessor sampler{lifetime::resource_ref<vsl::impl::SamplerRef>(*arena, block->at<vsl::impl::SamplerImpl>(plan->slots[3].offset))};
+        EXPECT_NE(stored.data_, sampled.data_);
+        EXPECT_EQ(stored.data_.owner(), upload.backend().owner());
+        expect_images_read(stored, sampled, sampler, upload,
+                           vsl::command::ChangeImageBarrier(sampled, vsl::ImageLayout::TRANSFER_DST_OPTIMAL, vsl::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vsl::ShaderFlag::COMPUTE));
     }
 
     INSTANTIATE_TEST_SUITE_P(ShaderReadStages, DescriptorImageBarrierVulkanIntegrationTest,

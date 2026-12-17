@@ -49,4 +49,14 @@ namespace {
         EXPECT_THROW((VSL_NAMESPACE::FrameBuffer::FromAttachments(pass, WIDTH, HEIGHT, {{color_id, *color}, {999, ids}})), std::out_of_range);
         EXPECT_THROW((VSL_NAMESPACE::FrameBuffer::FromAttachments(pass, WIDTH, HEIGHT, {{color_id, ids}, {object_id, *color}})), std::invalid_argument);
     }
+    // 二枚目の画像で失敗した時、作成済みのframebufferと画像の保持を回収する。native資源の残りはvalidationが報告する。
+    TEST_F(AttachmentBindingVulkanIntegrationTest, FailedSwapchainFramebufferReleasesEarlierImages) {
+        ColorImage wrong(device, WIDTH, HEIGHT, VSL_NAMESPACE::data_format::UNSIGNED_INT);
+        const auto users = color->data_.owner().use_count();
+        auto images = description;
+        images.images = {*color, wrong};
+        EXPECT_THROW((VSL_NAMESPACE::FrameBuffer(images, *pass)), std::invalid_argument);
+        images.images.clear();
+        EXPECT_EQ(color->data_.owner().use_count(), users);
+    }
 } // namespace

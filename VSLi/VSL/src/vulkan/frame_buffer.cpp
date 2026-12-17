@@ -2,7 +2,6 @@
 #include <VSL/vulkan/_pimpls.hpp>
 #include <VSL/lifetime/direct.hpp>
 #include <VSL/operation/pipeline_ops.hpp>
-#include "image_format.hpp"
 #include <stdexcept>
 
 namespace VSL_NAMESPACE {
@@ -18,54 +17,25 @@ namespace VSL_NAMESPACE {
             data->layers = layers;
             return data;
         }
-        void append(impl::FrameBufferImpl& target, const impl::LogicalDeviceImpl* device, const std::vector<ImageAccessor>& images) {
-            const auto& desc = *target.render_pass->description;
-            if (images.size() != desc.attachments.size())
-                throw std::invalid_argument("Framebuffer attachment count mismatch");
-            std::vector<vk::ImageView> views;
+        // 画像を検査して保持し、native framebufferを一つ加える。失敗時は呼び出し側が所有単位ごと破棄する。
+        void append(const impl::FrameBufferRef& target, const std::vector<ImageAccessor>& images) {
+            std::vector<const impl::ImageImpl*> resolved;
             std::vector<impl::ImageRef> retained;
-            for (std::size_t i = 0; i < images.size(); ++i) {
-                const auto& image = images[i].data_;
-                const auto& a = desc.attachments[i];
-                if (!image || !image->view || image.owner()->device.get() != device ||
-                    image->format != static_cast<vk::Format>(a.format.type()) || image->samples != a.samples ||
-                    image->width < target.extent.width || image->height < target.extent.height ||
-                    image->count < target.layers)
-                    throw std::invalid_argument("Framebuffer attachment device/format/sample/extent mismatch");
-                auto require = [&](ImageType usage) {
-                    if (!contain(image->usage, usage))
-                        throw std::invalid_argument("Framebuffer image missing required usage");
-                };
-                for (const auto& s : desc.subpasses) {
-                    for (auto r : s.colors)
-                        if (r.attachment == i)
-                            require(ImageType::COLOR_ATTACHMENT);
-                    for (auto r : s.resolves)
-                        if (r.attachment == i)
-                            require(ImageType::COLOR_ATTACHMENT);
-                    for (auto r : s.inputs)
-                        if (r.attachment == i)
-                            require(ImageType::INPUT_ATTACHMENT);
-                    if (s.depth_stencil && s.depth_stencil->attachment == i)
-                        require(ImageType::DEPTH_STENCIL_ATTACHMENT);
-                }
-                views.push_back(image->view);
-                retained.push_back(image);
+            for (const auto& image : images) {
+                if (!image.data_ || image.data_.owner()->device != target.owner()->device)
+                    throw std::invalid_argument("Framebuffer attachment device mismatch");
+                resolved.push_back(image.data_.get());
+                retained.push_back(image.data_);
             }
-            vk::FramebufferCreateInfo info{.renderPass = target.render_pass->render_pass,
-                                           .attachmentCount = static_cast<std::uint32_t>(views.size()),
-                                           .pAttachments = views.data(),
-                                           .width = target.extent.width,
-                                           .height = target.extent.height,
-                                           .layers = target.layers};
-            target.swap_chain_framebuffers.push_back(device->device.createFramebuffer(info));
-            target.attachments.push_back(std::move(retained));
+            operation::validate_framebuffer_images(*target, resolved);
+            target->attachments.push_back(std::move(retained));
+            operation::append_framebuffer(*target, target.owner()->device->device, resolved);
         }
     } // namespace
     FrameBuffer::FrameBuffer(RenderPassAccessor pass, std::uint32_t width, std::uint32_t height,
                              std::vector<ImageAccessor> images, std::uint32_t layers) {
         data_ = make_data(pass, width, height, layers);
-        append(*data_, data_.owner()->device.get(), images);
+        append(data_, images);
     }
     FrameBuffer FrameBuffer::FromAttachments(RenderPassAccessor pass, std::uint32_t width, std::uint32_t height,
                                              std::vector<AttachmentImage> bindings, std::uint32_t layers) {
@@ -91,7 +61,7 @@ namespace VSL_NAMESPACE {
             make_data(pass, swapchain.data_->swap_chain_extent.width, swapchain.data_->swap_chain_extent.height, 1);
         data_->swapchain = swapchain.data_;
         for (auto image : swapchain.images)
-            append(*data_, data_.owner()->device.get(), {image});
+            append(data_, {image});
     }
     FrameBuffer::FrameBuffer(SwapchainAccessor swapchain, IDPickingRenderPass pass) {
         if (!swapchain.data_ || swapchain.images.size() != pass.picking_buffer.size())
@@ -100,6 +70,6 @@ namespace VSL_NAMESPACE {
             make_data(pass, swapchain.data_->swap_chain_extent.width, swapchain.data_->swap_chain_extent.height, 1);
         data_->swapchain = swapchain.data_;
         for (std::size_t i = 0; i < swapchain.images.size(); ++i)
-            append(*data_, data_.owner()->device.get(), {swapchain.images[i], pass.picking_buffer[i]});
+            append(data_, {swapchain.images[i], pass.picking_buffer[i]});
     }
 } // namespace VSL_NAMESPACE

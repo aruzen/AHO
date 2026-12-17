@@ -78,7 +78,7 @@ void VSL_NAMESPACE::command::CopyImageToBuffer::invoke(CommandPool pool, Command
     const auto& destination = _destination;
     if (!buffer.data_ || !buffer.data_->command_pool || !manager.data_ ||
         manager.data_->device != image.data_.owner()->device ||
-        buffer.data_->command_pool->device != image.data_.owner()->device)
+        buffer.data_->command_pool.owner()->device != image.data_.owner()->device)
         throw std::invalid_argument("Image copy requires a command buffer on the same device");
     buffer.retain(image.data_.owner());
     buffer.retain(destination.owner());

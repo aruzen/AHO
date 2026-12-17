@@ -235,6 +235,9 @@ namespace VSL_NAMESPACE {
         using PipelineLayoutRef = ResourceRef<PipelineLayoutImpl>;
         using PipelineRef = ResourceRef<PipelineImpl>;
         using FrameBufferRef = ResourceRef<FrameBufferImpl>;
+        using CommandPoolRef = ResourceRef<CommandPoolImpl>;
+        using SemaphoreRef = ResourceRef<SemaphoreImpl>;
+        using FenceRef = ResourceRef<FenceImpl>;
 
         template<class T>
         ResourceRef<T>& ResourceRef<T>::operator=(ResourceRef&& other) noexcept {

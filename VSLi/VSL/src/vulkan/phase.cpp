@@ -25,13 +25,13 @@ namespace VSL_NAMESPACE {
         if (buffers->recording)
             throw std::logic_error("A phase is already recording on this manager");
         if (next_image_available && (!next_image_available->data_ ||
-                                     next_image_available->data_->device != manager.data_->device))
+                                     next_image_available->data_.owner()->device != manager.data_->device))
             throw std::invalid_argument("Acquire semaphore device mismatch");
         if (calculation_finish && (!calculation_finish->data_ ||
-                                   calculation_finish->data_->device != manager.data_->device))
+                                   calculation_finish->data_.owner()->device != manager.data_->device))
             throw std::invalid_argument("Signal semaphore device mismatch");
         if (in_flight_fence && (!in_flight_fence->data_ ||
-                                in_flight_fence->data_->device != manager.data_->device))
+                                in_flight_fence->data_.owner()->device != manager.data_->device))
             throw std::invalid_argument("Completion fence device mismatch");
         frame_slot = buffers->current_buffer_idx;
         signal_index = frame_slot;
@@ -52,9 +52,9 @@ namespace VSL_NAMESPACE {
             throw std::invalid_argument("Fence count must cover frame slots");
         auto next = impl::make_submission_work(manager.data_->device);
         if (next_image_available)
-            next->resources.push_back(next_image_available->data_);
+            next->resources.push_back(next_image_available->data_.owner());
         if (calculation_finish)
-            next->resources.push_back(calculation_finish->data_);
+            next->resources.push_back(calculation_finish->data_.owner());
         if (in_flight_fence) {
             next->external_fence = in_flight_fence->data_;
             next->external_fence->submissions.resize(next->external_fence->fences.size());

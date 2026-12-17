@@ -90,11 +90,9 @@ namespace VSL_NAMESPACE::impl {
         ~LogicalDeviceImpl();
     };
 
+    // command poolの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
     struct CommandPoolImpl {
-        std::shared_ptr<LogicalDeviceImpl> device;
-
         vk::CommandPool command_pool;
-        ~CommandPoolImpl();
     };
 
     // Completionが観測する送信の結果。Workをweakに参照し、native fenceや資源を延命しない。
@@ -123,7 +121,7 @@ namespace VSL_NAMESPACE::impl {
         std::shared_ptr<SubmissionImpl> result = std::make_shared<SubmissionImpl>();
         std::shared_ptr<LogicalDeviceImpl> device;
         std::shared_ptr<vk::UniqueFence> owned_fence;
-        std::shared_ptr<FenceImpl> external_fence;
+        FenceRef external_fence;
         vk::Fence fence;
         SubmissionUse use = SubmissionUse::RECORDING;
         // Completion::retain()とCommandBuffer::retain()の保持。Workの破棄まで残す。
@@ -131,7 +129,7 @@ namespace VSL_NAMESPACE::impl {
         // 使用の終了を確定した時点で回収する保持。control block単位で一度だけ登録する。
         std::vector<std::shared_ptr<void>> completion_resources;
         // ringの破棄時に引き取ったnative command bufferとpool。使用の終了を確認した後、Workの破棄で解放する。
-        std::shared_ptr<CommandPoolImpl> command_pool;
+        CommandPoolRef command_pool;
         vk::CommandBuffer command_buffer;
         // Deviceのunresolvedへの登録。
         bool unresolved = false;
@@ -144,7 +142,7 @@ namespace VSL_NAMESPACE::impl {
     };
 
     struct CommandBufferImpl {
-        std::shared_ptr<CommandPoolImpl> command_pool;
+        CommandPoolRef command_pool;
 
         std::uint32_t current_buffer_idx;
 
@@ -165,7 +163,7 @@ namespace VSL_NAMESPACE::impl {
     struct CommandManagerImpl {
         std::shared_ptr<LogicalDeviceImpl> device;
 
-        std::shared_ptr<CommandPoolImpl> command_pool;
+        CommandPoolRef command_pool;
         std::shared_ptr<CommandBufferImpl> command_buffer;
 
         vk::Queue graphics_queue, present_queue;
@@ -274,29 +272,27 @@ namespace VSL_NAMESPACE::impl {
     };
 
     struct SynchroManagerImpl;
+    // semaphoreの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
     struct SemaphoreImpl {
         std::weak_ptr<SynchroManagerImpl> manager;
-        std::shared_ptr<LogicalDeviceImpl> device;
 
         std::vector<vk::Semaphore> semaphores;
-        ~SemaphoreImpl();
     };
 
+    // fenceの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
     struct FenceImpl {
         std::weak_ptr<SynchroManagerImpl> manager;
-        std::shared_ptr<LogicalDeviceImpl> device;
 
         std::vector<vk::Fence> fences;
         // fenceの再利用前に結果を保存するための追跡。送信を延命しない。
         std::vector<std::weak_ptr<SubmissionWork>> submissions;
-        ~FenceImpl();
     };
 
     struct SynchroManagerImpl {
         std::shared_ptr<LogicalDeviceImpl> device;
 
-        std::map<std::string, std::shared_ptr<SemaphoreImpl>> semaphores;
-        std::map<std::string, std::shared_ptr<FenceImpl>> fences;
+        std::map<std::string, SemaphoreRef> semaphores;
+        std::map<std::string, FenceRef> fences;
 
         ~SynchroManagerImpl();
     };

@@ -6,14 +6,10 @@
 
 #include <VSL/vulkan/_pimpls.hpp>
 #include <VSL/operation/image_ops.hpp>
-#include <VSL/lifetime/direct.hpp>
+#include <VSL/lifetime/resource_placement.hpp>
 
-#include <stdexcept>
+#include <utility>
 
 VSL_NAMESPACE::Sampler::Sampler(LogicalDeviceAccessor device, VSL_NAMESPACE::SamplingMode sampling, VSL_NAMESPACE::EdgeMode edge) {
-    if (!device.data_ || !device.data_->device)
-        throw std::invalid_argument("Sampler requires a device");
-    // 親Deviceを持つheaderと実体1つを1回の確保で作る。初期化の失敗は同じrecipeで回収する。
-    auto placed = lifetime::make_direct<impl::SamplerImpl, operation::SamplerRecipe>(impl::ResourceHeader{device.data_}, impl::SamplerRequest{sampling, edge});
-    data_ = impl::SamplerRef(*placed.value, std::move(placed.owner));
+    data_ = lifetime::make_resource<operation::SamplerRecipe>(std::move(device.data_), {sampling, edge});
 }

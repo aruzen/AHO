@@ -24,4 +24,8 @@ namespace VSL_NAMESPACE::operation {
             device.device.destroyPipeline(value.pipeline);
         value.pipeline = nullptr;
     }
+
+    void bind_pipeline(const impl::PipelineImpl& pipeline, vk::CommandBuffer command) {
+        command.bindPipeline(pipeline.bind_point, pipeline.pipeline);
+    }
 } // namespace VSL_NAMESPACE::operation

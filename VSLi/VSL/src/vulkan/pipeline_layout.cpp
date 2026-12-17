@@ -6,27 +6,6 @@
 #include <utility>
 
 namespace {
-    template<typename T>
-    void rebind(const VSL_NAMESPACE::impl::CreateInfo& info, const char* key, const T*& pointer, std::uint32_t& count) {
-        if (auto it = info.pool.find(key); it != info.pool.end()) {
-            const auto& values = std::any_cast<const std::vector<T>&>(it->second);
-            pointer = values.empty() ? nullptr : values.data();
-            count = static_cast<std::uint32_t>(values.size());
-        }
-    }
-    void rebind_storage(VSL_NAMESPACE::impl::CreateInfo& info) {
-        info.viewport.viewportCount = static_cast<std::uint32_t>(info.viewports.size());
-        info.viewport.pViewports = info.viewports.empty() ? nullptr : info.viewports.data();
-        info.viewport.scissorCount = static_cast<std::uint32_t>(info.scissors.size());
-        info.viewport.pScissors = info.scissors.empty() ? nullptr : info.scissors.data();
-        info.dynamic_state.dynamicStateCount = static_cast<std::uint32_t>(info.enabled_dynamic_states.size());
-        info.dynamic_state.pDynamicStates = info.enabled_dynamic_states.empty() ? nullptr : info.enabled_dynamic_states.data();
-        rebind(info, "DescriptorSetLayouts", info.pipeline_layout.pSetLayouts, info.pipeline_layout.setLayoutCount);
-        rebind(info, "colorBlendAttachment", info.pipeline_layout.pPushConstantRanges, info.pipeline_layout.pushConstantRangeCount);
-        rebind(info, "vertexBindingDescriptions", info.vertex_input.pVertexBindingDescriptions, info.vertex_input.vertexBindingDescriptionCount);
-        rebind(info, "vertexAttributeDescriptions", info.vertex_input.pVertexAttributeDescriptions, info.vertex_input.vertexAttributeDescriptionCount);
-        rebind(info, "colorBlendAttachments", info.color_blend.pAttachments, info.color_blend.attachmentCount);
-    }
     // 親Deviceを持つheaderと実体1つを1回の確保で作る。native layoutはinit_finishが作る。
     VSL_NAMESPACE::impl::PipelineLayoutRef make_layout(std::shared_ptr<VSL_NAMESPACE::impl::LogicalDeviceImpl> device) {
         auto placed = VSL_NAMESPACE::lifetime::make_direct<VSL_NAMESPACE::impl::PipelineLayoutImpl, VSL_NAMESPACE::operation::PipelineLayoutRecipe>(
@@ -43,11 +22,7 @@ void VSL_NAMESPACE::PipelineLayoutEditAccessor::init_start(LogicalDeviceAccessor
 }
 
 void VSL_NAMESPACE::PipelineLayoutEditAccessor::init_finish() {
-    rebind_storage(*data_->info);
-    const auto device = data_.owner()->device->device;
-    auto handle = device.createPipelineLayout(data_->info->pipeline_layout);
-    device.destroyPipelineLayout(data_->pipeline_layout);
-    data_->pipeline_layout = handle;
+    operation::rebuild_pipeline_layout(*data_, data_.owner()->device->device);
 }
 
 VSL_NAMESPACE::PipelineLayout::PipelineLayout(impl::PipelineLayoutRef data)

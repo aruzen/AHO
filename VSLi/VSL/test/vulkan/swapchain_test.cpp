@@ -76,7 +76,7 @@ namespace {
         ASSERT_EQ(device.data_->device.waitForFences(*acquired, true, UINT64_MAX), vk::Result::eSuccess);
         auto image = chain->images[index];
         const auto extent = chain->data_->extent;
-        std::weak_ptr<vsl::impl::SwapchainImpl> owner = chain->data_;
+        std::weak_ptr<vsl::impl::ResourceHeader> owner = chain->data_.owner();
         {
             vsl::RenderPassDescription desc;
             desc.add_color({.format = chain->get_format(), .final_layout = vsl::ImageLayout::GENERAL});
@@ -98,7 +98,7 @@ namespace {
             EXPECT_FALSE(owner.expired());
         }
         EXPECT_FALSE(owner.expired());
-        image.data_.reset();
+        image.data_ = {};
         EXPECT_TRUE(owner.expired());
     }
 } // namespace

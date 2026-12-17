@@ -764,9 +764,9 @@ namespace {
         vk::BufferViewCreateInfo view_info{};
         view_info.format = vk::Format::eR32Uint;
         view_info.range = sizeof(std::uint32_t);
-        view_info.buffer = source.data_->buffer;
+        view_info.buffer = source.backend()->buffer;
         auto source_view = device.data_->device.createBufferViewUnique(view_info);
-        view_info.buffer = destination.data_->buffer;
+        view_info.buffer = destination.backend()->buffer;
         auto destination_view = device.data_->device.createBufferViewUnique(view_info);
         // BufferView用の公開updateはないため、テスト内で反射したlayoutへnative viewを設定する。
         std::array<vk::WriteDescriptorSet, 2> writes{};

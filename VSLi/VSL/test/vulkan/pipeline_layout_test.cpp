@@ -32,7 +32,7 @@ namespace {
         auto copy = original.copy();
         EXPECT_NE(copy.data_->pipeline_layout, original.data_->pipeline_layout);
         EXPECT_NE(copy.data_->info, original.data_->info);
-        EXPECT_EQ(copy.data_->device, original.data_->device);
+        EXPECT_EQ(copy.data_.owner()->device, original.data_.owner()->device);
         auto shared = original;
         EXPECT_EQ(shared.data_, original.data_);
         const auto snapshot = copy.data_.get();
@@ -87,10 +87,10 @@ namespace {
     }
     TEST_F(PipelineLayoutVulkanIntegrationTest, CopyOwnsDescriptorLayoutsAndPushConstantRanges) {
         std::optional<vsl::PipelineLayout> copied;
-        std::weak_ptr<vsl::impl::ResourceBindingLayoutImpl> weak_binding;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak_binding;
         {
             vsl::graphic_resource::BindingLayout binding(device, vsl::graphic_resource::Type::STORAGE_BUFFER, vsl::ShaderFlag::COMPUTE);
-            weak_binding = binding.data_;
+            weak_binding = binding.data_.owner();
             namespace pl = vsl::pipeline_layout;
             vsl::PipelineLayout original(device, pl::ResourceBinding{{binding}},
                                          pl::PushConstants(vsl::ShaderFlag::COMPUTE, {{vsl::ShaderFlag::COMPUTE, 0, 4}}));

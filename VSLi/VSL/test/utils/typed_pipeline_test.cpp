@@ -134,10 +134,10 @@ namespace {
         typed::TypedVertexBuffer<Position> positions(device, POSITIONS);
         typed::TypedVertexBuffer<Color> colors(device, COLORS);
         auto original_pipeline = make_typed<Input>();
-        const auto owner = positions.backend().data_;
+        const vsl::impl::BufferRef owner = positions.backend().backend();
         ExpectTriangleColor(render([&](auto& stream) { stream << original_pipeline.bind_vertices(positions, colors).draw(3); }));
         ExpectTriangleColor(render([&](auto& stream) { stream << typed_pipeline.bind_vertices(positions, colors).draw(3); }));
-        EXPECT_EQ(owner, positions.backend().data_) << "Binding changes must reuse the same GPU allocation";
+        EXPECT_EQ(owner, positions.backend().backend()) << "Binding changes must reuse the same GPU allocation";
     }
 
     TEST_F(TypedPipelineVulkanIntegrationTest, InstanceRateAndFirstVertexAndInstanceSelectTheCorrectRecords) {
@@ -169,14 +169,14 @@ namespace {
     }
 
     TEST_F(TypedPipelineVulkanIntegrationTest, CommandsOwnResourcesAndRebindTheirPipelineAfterDynamicCommands) {
-        std::weak_ptr<vsl::impl::BufferImpl> weak;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak;
         const auto pixel = render([&](auto& stream) {
             {
                 auto typed_pipeline = make_typed<Input>();
                 typed::TypedVertexBuffer<Position> positions(device, POSITIONS);
                 const std::array<Color, 3> tints{{{{.8f, .2f, .4f}}, {{.8f, .2f, .4f}}, {{.8f, .2f, .4f}}}};
                 typed::TypedVertexBuffer<Color> colors(device, tints);
-                weak = positions.backend().data_;
+                weak = positions.backend().backend().owner();
                 auto command = typed_pipeline.bind_vertices(positions, colors).draw(3);
                 stream << *pipeline << command;
             }

@@ -32,7 +32,7 @@ void VSL_NAMESPACE::command::BindGraphicResource::invoke(CommandPool pool, Comma
             buffer.retain(resource.data_);
         }
         track(buffer);
-        buffer.retain(pipeline->data_);
+        buffer.retain(pipeline->data_.owner());
         buffer.data_->command_buffers[buffer.get_current_buffer_idx()]
             .bindDescriptorSets((vk::PipelineBindPoint)destination,
                                 pipeline.value().data_->layout->pipeline_layout,

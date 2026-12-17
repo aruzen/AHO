@@ -65,6 +65,16 @@ namespace {
 
 namespace {
     static_assert(std::has_virtual_destructor_v<vsl::BufferAccessor>);
+    using Ref = vsl::impl::BufferRef;
+    using Owner = std::shared_ptr<vsl::impl::ResourceHeader>;
+    static_assert(std::is_same_v<decltype(std::declval<vsl::BufferAccessor&>().backend()), const Ref&>);
+    static_assert(std::is_same_v<decltype(std::declval<const vsl::BufferAccessor&>().backend()), const Ref&>);
+    static_assert(std::is_same_v<decltype(std::declval<vsl::BufferAccessor&&>().backend()), Ref>);
+    static_assert(std::is_same_v<decltype(std::declval<const vsl::BufferAccessor&&>().backend()), Ref>);
+    static_assert(std::is_same_v<decltype(std::declval<Ref&>().owner()), const Owner&>);
+    static_assert(std::is_same_v<decltype(std::declval<const Ref&>().owner()), const Owner&>);
+    static_assert(std::is_same_v<decltype(std::declval<Ref&&>().owner()), Owner>);
+    static_assert(std::is_same_v<decltype(std::declval<const Ref&&>().owner()), Owner>);
     TEST(BufferAccessorLifetimeTest, BaseOwnerRunsTheDerivedDestructor) {
         struct TrackedBuffer : vsl::BufferAccessor {
             bool& destroyed;
@@ -85,26 +95,26 @@ namespace {
         using Buffer = vsl::StagingBuffer<vsl::MemoryType::STORAGE_BUFFER>;
         const std::array<std::uint32_t, 4> values{3, 7, 11, 19};
         Buffer original(device, values);
-        const auto storage = original.data_;
+        const auto storage = original.backend();
         Buffer copied = original;
-        EXPECT_EQ(copied.data_, storage);
+        EXPECT_EQ(copied.backend().get(), storage.get());
         Buffer moved = std::move(original);
-        EXPECT_FALSE(original.data_);
-        EXPECT_EQ(moved.data_, storage);
+        EXPECT_FALSE(original.backend());
+        EXPECT_EQ(moved.backend().get(), storage.get());
         original = std::move(moved);
-        EXPECT_FALSE(moved.data_);
-        EXPECT_EQ(original.data_, storage);
+        EXPECT_FALSE(moved.backend());
+        EXPECT_EQ(original.backend().get(), storage.get());
         copied = original;
         auto mapped = copied.data(sizeof(values));
         EXPECT_EQ(std::memcmp(mapped.data, values.data(), sizeof(values)), 0);
     }
     TEST_F(BufferAccessorVulkanIntegrationTest, MappingKeepsStorageAliveAfterOriginalBufferIsDestroyed) {
         std::optional<Holder> mapping;
-        std::weak_ptr<vsl::impl::BufferImpl> storage;
+        std::weak_ptr<vsl::impl::ResourceHeader> storage;
         const std::array<std::uint32_t, 2> expected{17, 43};
         {
             vsl::StagingBuffer<> buffer(device, expected);
-            storage = buffer.data_;
+            storage = buffer.backend().owner();
             mapping.emplace(buffer.data());
         }
         if (storage.expired())
@@ -114,5 +124,39 @@ namespace {
         mapping->flush();
         mapping.reset();
         EXPECT_TRUE(storage.expired());
+    }
+    TEST_F(BufferAccessorVulkanIntegrationTest, BackendOfTemporaryAccessorOwnsTheStorage) {
+        std::weak_ptr<vsl::impl::ResourceHeader> storage;
+        const std::array<std::uint32_t, 2> expected{23, 59};
+        {
+            // 参照へ束縛しても、一時Accessorの破棄後まで所有値が生存する。
+            auto&& retained = [&] {
+                vsl::StagingBuffer<> buffer(device, expected);
+                storage = buffer.backend().owner();
+                return vsl::BufferAccessor(buffer.backend());
+            }()
+                                  .backend();
+            ASSERT_FALSE(storage.expired());
+            ASSERT_TRUE(retained);
+            // 一時BufferRefから得たownerも、その破棄後まで有効。
+            auto&& owner = vsl::impl::BufferRef(retained).owner();
+            EXPECT_EQ(owner, storage.lock());
+            vsl::BufferAccessor accessor(retained);
+            auto mapped = accessor.data(sizeof(expected));
+            EXPECT_EQ(std::memcmp(mapped.data, expected.data(), sizeof(expected)), 0);
+        }
+        EXPECT_TRUE(storage.expired());
+    }
+    TEST_F(BufferAccessorVulkanIntegrationTest, RetainedDeviceDoesNotKeepBufferOwnerAlive) {
+        std::weak_ptr<vsl::impl::ResourceHeader> storage;
+        std::optional<vsl::LogicalDeviceAccessor> retained;
+        {
+            vsl::StagingBuffer<> buffer(device, std::size_t{4});
+            storage = buffer.backend().owner();
+            retained.emplace(buffer.get_device());
+            ASSERT_FALSE(storage.expired());
+        }
+        EXPECT_TRUE(storage.expired());
+        EXPECT_EQ(*retained, device);
     }
 } // namespace

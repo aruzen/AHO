@@ -8,6 +8,8 @@
 #include <utility>
 #include <stdexcept>
 #include "image_format.hpp"
+#include <VSL/operation/image_ops.hpp>
+#include <VSL/lifetime/direct.hpp>
 #include <VSL/vulkan/phase.hpp>
 #include <VSL/vulkan/command.hpp>
 #include <VSL/vulkan/commands/change_image_barrier.hpp>
@@ -18,7 +20,7 @@ size_t VSL_NAMESPACE::ImageAccessor::size() {
     return std::size_t(data_->width) * data_->height * data_->count * convert((data_format::FormatTypes)data_->format).size();
 }
 
-std::shared_ptr<VSL_NAMESPACE::impl::ImageImpl>
+VSL_NAMESPACE::impl::ImageRef
 VSL_NAMESPACE::ImageAccessor::MakeImage(VSL_NAMESPACE::ImageType type,
                                         VSL_NAMESPACE::MemoryProperty prop,
                                         VSL_NAMESPACE::ImageLayout layout,
@@ -32,56 +34,13 @@ VSL_NAMESPACE::ImageAccessor::MakeImage(VSL_NAMESPACE::ImageType type,
     const auto sample_bits = static_cast<std::uint32_t>(samples);
     if (!sample_bits || sample_bits > 64 || (sample_bits & (sample_bits - 1)))
         throw std::invalid_argument("Invalid image sample count");
-    auto data_ = std::make_shared<impl::ImageImpl>();
-    data_->device = device.data_;
-    data_->height = height;
-    data_->width = width;
-    data_->count = count;
-    data_->usage = type;
-    data_->samples = samples;
-    data_->format = (vk::Format)format.type();
-
-    vk::ImageCreateInfo image_info;
-    image_info.imageType = vk::ImageType::e2D;
-    image_info.format = data_->format;
-    image_info.extent = vk::Extent3D{width, height, 1};
-    image_info.mipLevels = 1;
-    image_info.arrayLayers = count;
-    image_info.samples = static_cast<vk::SampleCountFlagBits>(samples);
-    image_info.tiling = vk::ImageTiling::eOptimal;
-    image_info.usage = (vk::ImageUsageFlagBits)type;
-    image_info.initialLayout = (vk::ImageLayout)layout;
-
-    auto image = device.data_->device.createImageUnique(image_info);
-
-    vk::MemoryRequirements mem_requirements = device.data_->device.getImageMemoryRequirements(*image);
-
-    vk::MemoryAllocateInfo alloc_info;
-    alloc_info.allocationSize = mem_requirements.size;
-    alloc_info.memoryTypeIndex = VSL_NAMESPACE::impl::helper::find_memory_type(device.data_, mem_requirements.memoryTypeBits,
-                                                                               (vk::MemoryPropertyFlagBits)prop);
-
-    data_->memory = device.data_->device.allocateMemory(alloc_info);
-
-    device.data_->device.bindImageMemory(*image, data_->memory, 0);
-    data_->image = image.release();
-
-    vk::ImageViewCreateInfo view_info;
-    view_info.image = data_->image;
-    view_info.viewType = count == 1 ? vk::ImageViewType::e2D : vk::ImageViewType::e2DArray;
-    view_info.format = (vk::Format)format.type();
-    ;
-    view_info.subresourceRange.aspectMask = impl::helper::image_aspects(data_->format);
-    view_info.subresourceRange.baseMipLevel = 0;
-    view_info.subresourceRange.levelCount = 1;
-    view_info.subresourceRange.baseArrayLayer = 0;
-    view_info.subresourceRange.layerCount = count;
-
-    data_->view = device.data_->device.createImageView(view_info);
-    return data_;
+    const impl::ImageRequest request{.usage = type, .properties = prop, .layout = layout, .width = width, .height = height, .count = count, .format = static_cast<vk::Format>(format.type()), .samples = samples};
+    // 親Deviceを持つheaderと実体1つを1回の確保で作る。初期化の失敗は同じrecipeで回収する。
+    auto placed = lifetime::make_direct<impl::ImageImpl, operation::ImageRecipe>(impl::ResourceHeader{device.data_}, request);
+    return impl::ImageRef(*placed.value, std::move(placed.owner));
 }
 
-void VSL_NAMESPACE::ImageAccessor::TransformLayout(VSL_NAMESPACE::CommandManager manager, std::shared_ptr<impl::ImageImpl> data,
+void VSL_NAMESPACE::ImageAccessor::TransformLayout(VSL_NAMESPACE::CommandManager manager, impl::ImageRef data,
                                                    VSL_NAMESPACE::ImageLayout old_layout, VSL_NAMESPACE::ImageLayout new_layout) {
     auto phase = manager.start_phase<ComputePhase>();
     phase << command::ChangeImageBarrier(ImageAccessor{std::move(data)}, old_layout, new_layout);
@@ -93,15 +52,6 @@ bool VSL_NAMESPACE::ImageAccessor::copy_by_buffer(CommandManager manager, Buffer
     return true;
 }
 
-VSL_NAMESPACE::impl::ImageImpl::~ImageImpl() {
-    if (!device)
-        return;
-    device->device.destroy(view);
-    if (memory) {
-        device->device.destroy(image);
-        device->device.free(memory);
-    }
-}
 VSL_NAMESPACE::data_format::Format VSL_NAMESPACE::ImageAccessor::get_format() const {
     const auto type = static_cast<data_format::FormatTypes>(data_->format);
     const auto format = data_format::convert(type);
@@ -111,7 +61,8 @@ VSL_NAMESPACE::data_format::Format VSL_NAMESPACE::ImageAccessor::get_format() co
 VSL_NAMESPACE::LogicalDeviceAccessor VSL_NAMESPACE::ImageAccessor::get_device() const {
     if (!data_)
         throw std::invalid_argument("Image is empty");
-    return {data_->device};
+    // headerのDeviceだけを複製し、所有単位への参照は渡さない。
+    return {data_.owner()->device};
 }
 
 VSL_NAMESPACE::ImageType VSL_NAMESPACE::ImageAccessor::get_usage() const {

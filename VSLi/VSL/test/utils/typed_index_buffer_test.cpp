@@ -122,14 +122,14 @@ namespace {
         ExpectTriangleColor(render([&](auto& stream) { stream << command; }));
     }
     TEST_F(TypedIndexVulkanIntegrationTest, CommandsKeepIndexAndVertexOwnersAfterAllWrappersAreDestroyed) {
-        std::weak_ptr<vsl::impl::BufferImpl> owner;
+        std::weak_ptr<vsl::impl::ResourceHeader> owner;
         auto command = [&] {
             auto typed = make_typed();
             t::TypedVertexBuffer<Position> positions(device, POSITIONS);
             t::TypedVertexBuffer<Color> colors(device, COLORS);
             const std::array<std::uint16_t, 3> values{0, 1, 2};
             t::TypedIndexBuffer<std::uint16_t> indices(device, values);
-            owner = indices.backend().data_;
+            owner = indices.backend().backend().owner();
             return typed.bind_vertices(positions, colors).draw_indexed(indices, 3, 1, 0, 0, 1);
         }();
         std::optional owned(std::move(command));

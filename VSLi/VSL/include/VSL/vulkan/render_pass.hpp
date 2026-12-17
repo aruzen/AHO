@@ -123,7 +123,8 @@ namespace VSL_NAMESPACE {
     };
 
     struct RenderPassAccessor {
-        std::shared_ptr<impl::RenderPassImpl> data_;
+        // 解決済みの実体と所有単位。親Deviceはowner()->deviceから得る。
+        impl::RenderPassRef data_;
         const RenderPassDescription& description() const;
     };
     struct RenderPass : RenderPassAccessor {

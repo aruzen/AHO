@@ -15,12 +15,15 @@ add_library(VSL STATIC
         VSL/src/utils/typed_resources.cpp
         VSL/src/utils/typed_resource_bundle.cpp
         VSL/src/utils/typed_frame_resources.cpp
+        VSL/src/utils/typed_buffer_placement.cpp
         VSL/src/utils/typed_push_constants.cpp
         VSL/src/utils/typed_block_validation.cpp
         ./VSL/src/utils/string.cpp
         ./VSL/src/utils/shader_compiler.cpp
         VSL/src/vulkan/render_pass.cpp
         VSL/src/vulkan/phase.cpp
+        VSL/src/vulkan/submission.cpp
+        VSL/src/vulkan/submission.hpp
         VSL/src/vulkan/descriptor_set_manager.cpp
         VSL/src/vulkan/descriptor.cpp
         VSL/src/vulkan/image.cpp
@@ -49,6 +52,25 @@ add_library(VSL STATIC
         VSL/src/vulkan/synchronize.cpp
         VSL/src/vulkan/shader.cpp
         VSL/src/vulkan/buffer.cpp
+        VSL/src/operation/buffer_ops.cpp
+        VSL/src/private/VSL/operation/buffer_ops.hpp
+        VSL/src/operation/submission_ops.cpp
+        VSL/src/lifetime/resource_arena.cpp
+        VSL/src/private/VSL/lifetime/resource_arena.hpp
+        VSL/src/private/VSL/lifetime/buffer_placement.hpp
+        VSL/src/private/VSL/operation/submission_ops.hpp
+        VSL/src/operation/image_ops.cpp
+        VSL/src/operation/descriptor_ops.cpp
+        VSL/src/operation/shader_ops.cpp
+        VSL/src/operation/render_pass_ops.cpp
+        VSL/src/operation/pipeline_ops.cpp
+        VSL/src/operation/sync_ops.cpp
+        VSL/src/private/VSL/operation/sync_ops.hpp
+        VSL/src/private/VSL/operation/pipeline_ops.hpp
+        VSL/src/private/VSL/operation/render_pass_ops.hpp
+        VSL/src/private/VSL/operation/shader_ops.hpp
+        VSL/src/private/VSL/operation/descriptor_ops.hpp
+        VSL/src/private/VSL/operation/image_ops.hpp
         VSL/src/vulkan/swapchain.cpp
         VSL/src/vulkan/commands/copy_image_to_buffer.cpp
         VSL/src/vulkan/commands/render_pass_end.cpp
@@ -85,6 +107,7 @@ add_library(VSL STATIC
         VSL/include/VSL/utils/typed_resource_bundle.hpp
         VSL/include/VSL/utils/typed_resource_bundle_detail.hpp
         VSL/include/VSL/utils/typed_frame_resources.hpp
+        VSL/include/VSL/utils/typed_buffer_placement.hpp
         VSL/include/VSL/utils/typed_descriptor_schema.hpp
         VSL/include/VSL/utils/typed_push_constants.hpp
         VSL/include/VSL/utils/typed_block_layout.hpp
@@ -163,6 +186,8 @@ aho_target_build_options(VSL)
 target_include_directories(VSL PUBLIC
         "$<BUILD_INTERFACE:${VSL_HOME}/include>"
         "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+# 内部のoperation等は製品VSLのビルドだけで参照し、公開・インストールしない。
+target_include_directories(VSL PRIVATE "${VSL_HOME}/src/private")
 target_link_libraries(VSL PUBLIC Vulkan::Vulkan PRIVATE glfw spirv-cross-core)
 
 if(APPLE)

@@ -4,7 +4,8 @@
 
 namespace VSL_NAMESPACE {
     struct FrameBufferAccessor {
-        std::shared_ptr<impl::FrameBufferImpl> data_;
+        // 解決済みの実体と所有単位。親Deviceはowner()->deviceから得る。
+        impl::FrameBufferRef data_;
     };
     struct AttachmentImage {
         AttachmentId attachment;

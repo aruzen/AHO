@@ -179,7 +179,7 @@ namespace {
         }
         // 描画側の参照を解放する前に完了を待ち、読み戻し側だけで画像の寿命を維持できるか確かめる。
         device.data_->device.waitIdle();
-        std::weak_ptr<VSL_NAMESPACE::impl::ImageImpl> source = color->data_;
+        std::weak_ptr<VSL_NAMESPACE::impl::ResourceHeader> source = color->data_.owner();
         auto request = AHO_NAMESPACE::ImageReadback(manager, *color, VSL_NAMESPACE::ImageLayout::GENERAL);
         framebuffer.reset();
         description.images.clear();

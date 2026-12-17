@@ -835,8 +835,8 @@ namespace {
         }
         // コヒーレントメモリしかない環境でも、キャッシュ無効化範囲のアラインメントを確かめる。
         // 実際の非コヒーレントメモリの動作を再現する検証ではない。
-        destination.data_->properties = vsl::MemoryProperty::HOST_VISIBLE;
-        destination.data_->atom_size = physical.data_->device.getProperties().limits.nonCoherentAtomSize;
+        destination.backend()->properties = vsl::MemoryProperty::HOST_VISIBLE;
+        destination.backend()->atom_size = physical.data_->device.getProperties().limits.nonCoherentAtomSize;
         auto partial = mapping.read(3, 1);
         EXPECT_EQ(partial[0], std::byte{0});
         EXPECT_EQ(partial[2], std::byte{255});
@@ -844,13 +844,13 @@ namespace {
     }
     TEST_F(PersistentBufferVulkanIntegrationTest, RecordedCommandKeepsBufferAliveUntilCompletionOwnerReleasesIt) {
         auto manager = make_manager();
-        std::weak_ptr<VSL_NAMESPACE::impl::BufferImpl> weak;
+        std::weak_ptr<VSL_NAMESPACE::impl::ResourceHeader> weak;
         {
             VSL_NAMESPACE::ComputePhase phase(manager);
             {
                 ReadbackBuffer destination(device, WIDTH * HEIGHT * 4);
                 auto mapping = destination.data();
-                weak = destination.data_;
+                weak = destination.backend().owner();
                 phase << VSL_NAMESPACE::command::RenderPassBegin(*framebuffer) << VSL_NAMESPACE::command::RenderPassEnd{}
                       << VSL_NAMESPACE::command::ImageReadback(&destination, *color, VSL_NAMESPACE::ImageLayout::GENERAL);
             }
@@ -889,7 +889,7 @@ namespace {
         using Buffer = vsl::Buffer<vsl::MemoryType::TRANSFER_SOURCE, vsl::MemoryProperty::HOST_VISIBLE>;
         Buffer buffer(device, std::size_t{33});
         EXPECT_EQ(buffer.requested_size(), 33u);
-        EXPECT_FALSE(buffer.data_->mapped);
+        EXPECT_FALSE(buffer.backend()->mapped);
         auto first = buffer.data();
         auto alias = buffer;
         auto partial = alias.data(7, 1);
@@ -918,7 +918,7 @@ namespace {
         Buffer buffer(device, std::size_t{33});
         auto mapped = buffer.data();
         // 実際の非コヒーレントheapの可視性ではなく、範囲の整列を検証する。
-        buffer.data_->properties = vsl::MemoryProperty::HOST_VISIBLE;
+        buffer.backend()->properties = vsl::MemoryProperty::HOST_VISIBLE;
         auto partial = buffer.data(31, 1);
         const std::array payload{std::byte{71}, std::byte{73}};
         partial.write(payload, 29);
@@ -935,9 +935,9 @@ namespace {
         using Buffer = vsl::Buffer<vsl::MemoryType::TRANSFER_SOURCE, vsl::MemoryProperty::HOST_VISIBLE>;
         Buffer buffer(device, std::size_t{4});
         auto mapping = buffer.data();
-        const auto original = buffer.data_;
+        const auto original = buffer.backend();
         buffer = Buffer(device, std::size_t{8});
-        EXPECT_NE(buffer.data_, original);
+        EXPECT_NE(buffer.backend().get(), original.get());
         const std::array payload{std::byte{101}};
         mapping.write(payload);
         EXPECT_EQ(mapping.read(1)[0], payload[0]);
@@ -972,8 +972,8 @@ namespace {
         EXPECT_THROW(mapping.write(payload, 30), std::out_of_range);
         EXPECT_THROW(mapping.write({}, SIZE_MAX), std::out_of_range);
         EXPECT_NO_THROW(mapping.write({}, 32));
-        source.data_->properties = vsl::MemoryProperty::HOST_VISIBLE;
-        source.data_->atom_size = physical.data_->device.getProperties().limits.nonCoherentAtomSize;
+        source.backend()->properties = vsl::MemoryProperty::HOST_VISIBLE;
+        source.backend()->atom_size = physical.data_->device.getProperties().limits.nonCoherentAtomSize;
         mapping.write(std::span(payload).first(1), 31);
         EXPECT_EQ(mapping.read(1, 31)[0], payload[0]);
     }

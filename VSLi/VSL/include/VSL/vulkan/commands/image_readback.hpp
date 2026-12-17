@@ -8,7 +8,7 @@ namespace VSL_NAMESPACE::command {
     struct ImageReadback : public Command {
         ImageReadback(BufferAccessor* destination, ImageAccessor image, ImageLayout current_layout,
                       ImageRegion region = {});
-        ImageReadback(std::shared_ptr<impl::BufferImpl> destination, ImageAccessor image,
+        ImageReadback(impl::BufferRef destination, ImageAccessor image,
                       ImageLayout current_layout, ImageRegion region = {});
 
         CopyImageToBuffer copy;

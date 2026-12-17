@@ -17,10 +17,10 @@ namespace VSL_NAMESPACE::typed {
         template<typename, MemoryProperty>
         friend class TypedVertexBuffer;
         LogicalDeviceAccessor _device;
-        std::shared_ptr<impl::BufferImpl> _buffer;
+        impl::BufferRef _buffer;
         size_t _offset, _count;
         ResourceUse _use;
-        TypedVertexBufferView(LogicalDeviceAccessor device, std::shared_ptr<impl::BufferImpl> buffer, size_t offset, size_t count, ResourceUse use = {})
+        TypedVertexBufferView(LogicalDeviceAccessor device, impl::BufferRef buffer, size_t offset, size_t count, ResourceUse use = {})
             : _device(device), _buffer(std::move(buffer)), _offset(offset), _count(count), _use(std::move(use)) {}
 
     public:
@@ -32,7 +32,7 @@ namespace VSL_NAMESPACE::typed {
         size_t size() const { return _count; }
         size_t byte_offset() const { return _offset; }
         LogicalDeviceAccessor device() const { return _device; }
-        const std::shared_ptr<impl::BufferImpl>& backend() const { return _buffer; }
+        const impl::BufferRef& backend() const { return _buffer; }
         TypedVertexBufferView view(size_t first, size_t count) const {
             return TypedVertexBufferView(_device, _buffer, detail::checked_view_offset(_offset, first, count, _count, sizeof(Vertex)), count, _use);
         }
@@ -49,7 +49,6 @@ namespace VSL_NAMESPACE::typed {
         LogicalDeviceAccessor _device;
         Storage _buffer;
         size_t _count;
-        std::shared_ptr<ResourceUseState> _use = std::make_shared<ResourceUseState>();
 
     public:
         TypedVertexBuffer(LogicalDeviceAccessor device, std::span<const Vertex> vertices)
@@ -65,10 +64,10 @@ namespace VSL_NAMESPACE::typed {
         size_t size() const noexcept { return _count; }
         size_t byte_offset() const { return 0; }
         TypedVertexBufferView<Vertex> view(size_t first, size_t count) const {
-            return TypedVertexBufferView<Vertex>(_device, _buffer.data_, detail::checked_view_offset(0, first, count, _count, sizeof(Vertex)), count, resource_use());
+            return TypedVertexBufferView<Vertex>(_device, _buffer.backend(), detail::checked_view_offset(0, first, count, _count, sizeof(Vertex)), count, resource_use());
         }
         LogicalDeviceAccessor device() const { return _device; }
-        ResourceUse resource_use() const { return {_use, _buffer.data_}; }
+        ResourceUse resource_use() const { return {_buffer.backend().use_state(), _buffer.backend().owner()}; }
         // Explicit escape to the existing dynamic API. Typed binding does not accept a raw BufferAccessor.
         Storage& backend() { return _buffer; }
         const Storage& backend() const { return _buffer; }
@@ -80,7 +79,7 @@ namespace VSL_NAMESPACE::typed {
     void TypedVertexBuffer<Vertex, memory_property>::copy(std::span<const Vertex> vertices)
     requires(contain<memory_property, MemoryProperty::HOST_VISIBLE>())
     {
-        _use->require_idle();
+        _buffer.backend().use_state()->require_idle();
         if (vertices.size() != _count)
             throw std::invalid_argument("Typed vertex update must preserve the record count");
         if (!_buffer.copy(vertices.data(), vertices.size()))
@@ -90,7 +89,7 @@ namespace VSL_NAMESPACE::typed {
     template<typename Vertex>
     TypedVertexBufferView<Vertex> TypedVertexBufferView<Vertex>::FromBuffer(const BufferAccessor& source, size_t count, size_t byte_offset, ResourceUse use) {
         detail::validate_buffer_view(source, MemoryType::VERTEX_BUFFER, byte_offset, count, sizeof(Vertex), alignof(Vertex));
-        return TypedVertexBufferView(source.get_device(), source.data_, byte_offset, count, std::move(use));
+        return TypedVertexBufferView(source.get_device(), source.backend(), byte_offset, count, std::move(use));
     }
 
     namespace detail {

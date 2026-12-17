@@ -11,7 +11,7 @@
 
 void VSL_NAMESPACE::pipeline_layout::PushConstants::injection(VSL_NAMESPACE::PipelineLayoutEditAccessor pl) {
     auto& info = *pl.data_->info;
-    const auto limit = pl.data_->device->parent_device->device.getProperties().limits.maxPushConstantsSize;
+    const auto limit = pl.data_.owner()->device->parent_device->device.getProperties().limits.maxPushConstantsSize;
     std::map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> per_stage;
     for (const auto& definition : definitions) {
         auto stages = static_cast<std::uint32_t>(definition.target_shader);

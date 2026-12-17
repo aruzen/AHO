@@ -9,7 +9,8 @@
 
 namespace VSL_NAMESPACE {
     struct PipelineAccessor {
-        std::shared_ptr<impl::PipelineImpl> data_;
+        // 解決済みの実体と所有単位。親Deviceはowner()->deviceから得る。
+        impl::PipelineRef data_;
     };
 
     struct GraphicsPipeline : public PipelineAccessor {

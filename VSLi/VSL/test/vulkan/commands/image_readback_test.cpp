@@ -39,7 +39,7 @@ namespace {
                   << vsl::command::CopyBufferToImage(image, &first_source, vsl::ImageLayout::TRANSFER_DST_OPTIMAL)
                   << vsl::command::ImageReadback(&pixel, image, vsl::ImageLayout::TRANSFER_DST_OPTIMAL, {1, 0, 1, 1})
                   << vsl::command::CopyBufferToImage(image, &second_source, vsl::ImageLayout::TRANSFER_DST_OPTIMAL)
-                  << vsl::command::ImageReadback(full.data_, image, vsl::ImageLayout::TRANSFER_DST_OPTIMAL);
+                  << vsl::command::ImageReadback(full.backend(), image, vsl::ImageLayout::TRANSFER_DST_OPTIMAL);
             EXPECT_EQ(phase.state, vsl::ComputePhase::State::WAIT_SUBMIT);
         }
         device.data_->device.waitIdle();
@@ -125,10 +125,10 @@ namespace {
         auto image = initialized_image(manager);
         std::optional<vsl::command::ImageReadback> command;
         std::optional<vsl::BufferAccessor::LocalBufferHolder> mapped;
-        std::weak_ptr<vsl::impl::BufferImpl> storage;
+        std::weak_ptr<vsl::impl::ResourceHeader> storage;
         {
             vsl::Buffer<vsl::MemoryType::TRANSFER_DESTINATION, vsl::MemoryProperty::HOST_VISIBLE> destination(device, std::size_t{16});
-            storage = destination.data_;
+            storage = destination.backend().owner();
             mapped.emplace(destination.data());
             command.emplace(&destination, image, vsl::ImageLayout::TRANSFER_DST_OPTIMAL);
         }

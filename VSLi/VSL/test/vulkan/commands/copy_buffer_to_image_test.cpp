@@ -151,7 +151,7 @@ namespace {
             region.imageExtent = vk::Extent3D{2, 2, 1};
             auto buffer = manager.get_buffer();
             buffer.data_->command_buffers[buffer.get_current_buffer_idx()].copyImageToBuffer(
-                image.data_->image, vk::ImageLayout::eGeneral, readback.data_->buffer, region);
+                image.data_->image, vk::ImageLayout::eGeneral, readback.backend()->buffer, region);
             vk::MemoryBarrier host_visibility{};
             host_visibility.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
             host_visibility.dstAccessMask = vk::AccessFlagBits::eHostRead;
@@ -169,10 +169,10 @@ namespace {
         TransferImage image(device, 2, 2, vsl::data_format::UNSIGNED_INT, 2);
         std::optional<vsl::command::CopyBufferToImage> single;
         std::optional<vsl::command::CopyBufferToArrayImage> array;
-        std::weak_ptr<vsl::impl::BufferImpl> source_storage;
+        std::weak_ptr<vsl::impl::ResourceHeader> source_storage;
         {
             vsl::StagingBuffer<> source(device, expected);
-            source_storage = source.data_;
+            source_storage = source.backend().owner();
             single.emplace(image, &source, vsl::ImageLayout::GENERAL);
             array.emplace(image, &source, vsl::ImageLayout::GENERAL, 1);
         }

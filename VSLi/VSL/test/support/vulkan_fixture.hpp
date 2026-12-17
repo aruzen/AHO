@@ -3,6 +3,8 @@
 #include <gtest/gtest.h>
 #include <VSL/vulkan/_pimpls.hpp>
 #include <VSL/vsl.hpp>
+#include <VSL/lifetime/direct.hpp>
+#include <VSL/operation/sync_ops.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -12,13 +14,15 @@
 #include <mutex>
 
 namespace vsl_test {
+    // native swapchainを持たない、記述だけのswapchain。headerと実体を一つの所有単位として作る。
+    vsl::impl::SwapchainRef metadata_swapchain(const vsl::LogicalDeviceAccessor& device);
 
     std::filesystem::path shader_path(const char* name);
     std::vector<char> read_binary(const std::filesystem::path& path);
 
     // GLFW/surfaceを必要としないGPU環境。小さいfeature集合で初期化し、公開APIを検証する。
     class VulkanIntegrationTest : public testing::Test {
-        std::vector<std::shared_ptr<vsl::impl::CommandPoolImpl>> _command_pools;
+        std::vector<vsl::impl::CommandPoolRef> _command_pools;
         VkDebugUtilsMessengerEXT _validation_messenger = VK_NULL_HANDLE;
         std::vector<std::string> _validation_errors;
         std::mutex _validation_mutex;
@@ -263,10 +267,11 @@ namespace vsl_test {
     }
 
     inline vsl::PipelineLayoutEditAccessor VulkanIntegrationTest::make_layout_state() {
-        auto data = std::make_shared<vsl::impl::PipelineLayoutImpl>();
-        data->device = device.data_;
-        data->info = std::make_shared<vsl::impl::CreateInfo>();
-        return {{std::move(data)}};
+        // native layoutを作る前の、編集可能な状態だけを作る。
+        struct EditState : vsl::PipelineLayoutEditAccessor {
+            explicit EditState(vsl::LogicalDeviceAccessor device) { init_start(std::move(device)); }
+        };
+        return EditState(device);
     }
 
     inline bool VulkanIntegrationTest::host_coherent_available() const {
@@ -279,4 +284,8 @@ namespace vsl_test {
         return false;
     }
 
+    inline vsl::impl::SwapchainRef metadata_swapchain(const vsl::LogicalDeviceAccessor& device) {
+        auto placed = vsl::lifetime::make_direct<vsl::impl::SwapchainImpl, vsl::operation::SwapchainRecipe>(vsl::impl::ResourceHeader{device.data_});
+        return vsl::impl::SwapchainRef(*placed.value, std::move(placed.owner));
+    }
 } // namespace vsl_test

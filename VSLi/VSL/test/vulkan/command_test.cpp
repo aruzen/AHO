@@ -1,4 +1,5 @@
 #include "support/vulkan_fixture.hpp"
+#include "../../src/vulkan/submission.hpp"
 #include <limits>
 
 namespace {
@@ -17,6 +18,44 @@ namespace {
         EXPECT_NO_THROW(buffers.reset(0));
         EXPECT_NO_THROW(buffers.reset(1));
         EXPECT_NO_THROW(buffers.reset());
+    }
+    TEST_F(CommandRangeVulkanIntegrationTest, PublicResetRejectsRecordingAndUnfinishedSlotsBeforeResettingAny) {
+        const auto native = device.data_->device;
+        auto manager = make_manager().independent(2);
+        auto ring = manager.get_buffer();
+        // slot 1は投入の成否が不明な送信が使い得る状態にし、未signalのfenceで追跡する。
+        const auto fence = std::make_shared<vk::UniqueFence>(native.createFenceUnique({}));
+        auto work = vsl::impl::make_submission_work(device.data_);
+        work->owned_fence = fence;
+        work->fence = **fence;
+        work->use = vsl::impl::SubmissionUse::UNKNOWN;
+        work->result->status = vsl::Completion::Status::SUBMITTED;
+        const vsl::Completion result{work->result};
+        ring.data_->submissions.resize(2);
+        ring.data_->submissions.at(1) = std::move(work);
+        // slot 0を手動で記録中にする。確認より先にresetすると、続くend()を検証layerが拒否する。
+        const auto first = ring.data_->command_buffers.at(0);
+        first.begin(vk::CommandBufferBeginInfo{});
+        EXPECT_THROW(ring.reset(1), std::logic_error);
+        EXPECT_THROW(ring.reset(), std::logic_error);
+        first.end();
+        EXPECT_NO_THROW(ring.reset(0));
+        EXPECT_EQ(result.status(), vsl::Completion::Status::SUBMITTED);
+        // 終了を観測した送信は、結果を保存してからresetできる。
+        native.getQueue(queue_family, 0).submit(vk::SubmitInfo{}, **fence);
+        ASSERT_EQ(native.waitForFences(**fence, true, UINT64_MAX), vk::Result::eSuccess);
+        EXPECT_NO_THROW(ring.reset(1));
+        EXPECT_EQ(result.status(), vsl::Completion::Status::COMPLETE);
+        EXPECT_NO_THROW(ring.reset());
+        // Phaseが記録中のslotはresetせず、記録を保ったまま送信できる。
+        {
+            auto phase = manager.start_phase<vsl::ComputePhase>();
+            EXPECT_THROW(ring.reset(phase.frame_slot), std::logic_error);
+            EXPECT_THROW(ring.reset(), std::logic_error);
+            EXPECT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+            EXPECT_TRUE(phase.completion().wait());
+        }
+        EXPECT_NO_THROW(ring.reset());
     }
     TEST_F(CommandRangeVulkanIntegrationTest, ExclusiveBufferCountCannotBeTruncatedToOne) {
         if constexpr (sizeof(std::size_t) <= sizeof(std::uint32_t)) {
@@ -144,19 +183,19 @@ namespace {
     TEST_F(CommandResourceVulkanIntegrationTest, VertexBindingAddsAnOwnerToTheRecordingSubmission) {
         auto manager = make_manager();
         vsl::StagingBuffer<vsl::MemoryType::VERTEX_BUFFER> vertex(device, 32);
-        const auto owners = vertex.data_.use_count();
+        const auto owners = vertex.backend().owner().use_count();
         auto phase = manager.start_phase<vsl::ComputePhase>();
         phase << vsl::command::BindVertexBuffer(vertex);
-        EXPECT_GT(vertex.data_.use_count(), owners);
+        EXPECT_GT(vertex.backend().owner().use_count(), owners);
         phase.cancel();
     }
     TEST_F(CommandResourceVulkanIntegrationTest, IndexBindingAddsAnOwnerToTheRecordingSubmission) {
         auto manager = make_manager();
         vsl::StagingBuffer<vsl::MemoryType::INDEX_BUFFER> indices(device, 12);
-        const auto owners = indices.data_.use_count();
+        const auto owners = indices.backend().owner().use_count();
         auto phase = manager.start_phase<vsl::ComputePhase>();
         phase << vsl::command::BindIndexBuffer(indices);
-        EXPECT_GT(indices.data_.use_count(), owners);
+        EXPECT_GT(indices.backend().owner().use_count(), owners);
         phase.cancel();
     }
 } // namespace
@@ -195,25 +234,27 @@ namespace {
 } // namespace
 
 namespace {
-    TEST_F(CommandResourceVulkanIntegrationTest, CancellationReleasesRetainedBuffersWhenTheTokenIsDropped) {
+    TEST_F(CommandResourceVulkanIntegrationTest, CancelledResultDoesNotKeepBuffersAliveAfterThePhaseIsDestroyed) {
         auto manager = make_manager();
-        std::weak_ptr<vsl::impl::BufferImpl> weak;
+        std::weak_ptr<vsl::impl::ResourceHeader> weak;
         vsl::Completion cancelled;
         {
             auto phase = manager.start_phase<vsl::ComputePhase>();
             cancelled = phase.completion();
             {
                 vsl::StagingBuffer<vsl::MemoryType::VERTEX_BUFFER> vertex(device, 32);
-                weak = vertex.data_;
+                weak = vertex.backend().owner();
                 phase << vsl::command::BindVertexBuffer(vertex);
             }
             EXPECT_FALSE(weak.expired());
             phase.cancel();
+            // 互換入口の保持はWorkの寿命まで残り、取消してもPhaseが所有する間は解放しない。
+            EXPECT_FALSE(weak.expired());
         }
+        // 結果だけでは送信のWorkと資源を延命しない。
         EXPECT_EQ(cancelled.status(), vsl::Completion::Status::CANCELLED);
-        EXPECT_FALSE(weak.expired());
-        cancelled = {};
         EXPECT_TRUE(weak.expired());
+        EXPECT_TRUE(cancelled.data_->work.expired());
     }
     TEST_F(CommandResourceVulkanIntegrationTest, CustomCommandsCanRetainOwnersUntilFrameSlotReuse) {
         auto manager = make_manager();
@@ -233,5 +274,22 @@ namespace {
             ASSERT_TRUE(phase.completion().wait());
         }
         EXPECT_TRUE(weak.expired());
+    }
+
+    TEST_F(CommandVulkanIntegrationTest, PlacedCommandPoolsRequireAnOwnerDeviceAndNativePool) {
+        auto pool = make_pool();
+        // 通常のpoolから得た参照はそのまま使え、command bufferを確保して記録できる。
+        const vsl::CommandPool placed(pool.data_);
+        vsl::CommandBuffer buffer(placed, 1);
+        auto native = buffer.data_->command_buffers.front();
+        native.begin(vk::CommandBufferBeginInfo{});
+        native.end();
+        // 実体とhandleが有効でも、ownerがなければDeviceを解決できないため拒否する。
+        EXPECT_THROW((vsl::CommandPool(vsl::impl::CommandPoolRef(*pool.data_, {}))), std::invalid_argument);
+        EXPECT_THROW((vsl::CommandPool(vsl::impl::CommandPoolRef(*pool.data_, std::make_shared<vsl::impl::ResourceHeader>()))), std::invalid_argument);
+        EXPECT_THROW((vsl::CommandPool(vsl::impl::CommandPoolRef{})), std::invalid_argument);
+        // native poolを持たない実体も、確保に使えないため拒否する。
+        vsl::impl::CommandPoolImpl empty;
+        EXPECT_THROW((vsl::CommandPool(vsl::impl::CommandPoolRef(empty, pool.data_.owner()))), std::invalid_argument);
     }
 } // namespace

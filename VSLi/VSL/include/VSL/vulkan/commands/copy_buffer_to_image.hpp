@@ -34,7 +34,7 @@ namespace VSL_NAMESPACE::command {
         void invoke(CommandPool pool, CommandBuffer buffer, CommandManager manager);
 
     private:
-        std::shared_ptr<impl::BufferImpl> _source;
+        impl::BufferRef _source;
     };
 
     struct CopyBufferToArrayImage : public Command {
@@ -52,7 +52,7 @@ namespace VSL_NAMESPACE::command {
         void invoke(CommandPool pool, CommandBuffer buffer, CommandManager manager);
 
     private:
-        std::shared_ptr<impl::BufferImpl> _source;
+        impl::BufferRef _source;
     };
 
     template<VSL_NAMESPACE::ImageType img_type, VSL_NAMESPACE::MemoryProperty img_mem_prop, VSL_NAMESPACE::ImageLayout layout_,

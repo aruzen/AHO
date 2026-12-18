@@ -1,4 +1,5 @@
 #include "support/compute_fixture.hpp"
+#include <VSL/storage/buffer_impl.hpp>
 namespace {
     using BindGraphicResourceVulkanIntegrationTest = vsl_test::ComputeVulkanIntegrationTest;
     TEST_F(BindGraphicResourceVulkanIntegrationTest, SingleAndVectorResourcesBindToComputeShader) {

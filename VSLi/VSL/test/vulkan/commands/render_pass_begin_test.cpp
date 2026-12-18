@@ -1,5 +1,6 @@
 #include "support/render_fixture.hpp"
 #include "support/read_image.hpp"
+#include <VSL/storage/buffer_impl.hpp>
 namespace {
     using RenderPassBeginVulkanIntegrationTest = vsl_test::RenderVulkanIntegrationTest;
 

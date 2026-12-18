@@ -1,5 +1,5 @@
 #pragma once
-#include <VSL/vulkan/_pimpls.hpp>
+#include <VSL/storage/buffer_impl.hpp>
 
 #include <cstddef>
 

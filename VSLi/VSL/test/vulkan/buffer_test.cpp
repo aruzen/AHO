@@ -3,6 +3,7 @@
 #include <limits>
 #include "support/compile_probe.hpp"
 #include "support/render_fixture.hpp"
+#include <VSL/storage/buffer_impl.hpp>
 #include <VSL/vulkan/buffer.hpp>
 #include <VSL/vulkan/commands/image_readback.hpp>
 

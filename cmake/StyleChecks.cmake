@@ -36,6 +36,11 @@ add_custom_target(check-style-full
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     USES_TERMINAL VERBATIM)
 
+if(TARGET vsl-layout-header)
+    add_dependencies(check-style vsl-layout-header)
+    add_dependencies(check-style-full vsl-layout-header)
+endif()
+
 add_custom_target(update-style-master
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/style/check.py"
         --database "${CMAKE_BINARY_DIR}" --ast-tool "$<TARGET_FILE:aho-style-ast>"

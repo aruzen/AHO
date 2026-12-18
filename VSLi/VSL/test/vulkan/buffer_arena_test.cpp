@@ -8,10 +8,25 @@
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <utility>
 
 namespace {
     namespace lifetime = vsl::lifetime;
     namespace storage = vsl::storage;
+
+    template<class Arena>
+    concept BorrowBlock = requires(Arena&& arena, std::span<const storage::Slot> plan) { std::forward<Arena>(arena).block(plan); };
+    template<class Arena>
+    concept BorrowBuffer = requires(Arena&& arena, lifetime::SlotKey<vsl::impl::BufferImpl> key) { std::forward<Arena>(arena).find(key); };
+    template<class Arena>
+    concept BorrowHeader = requires(Arena&& arena) { std::forward<Arena>(arena).header(); };
+    template<class T>
+    concept ExportBuffer = requires(const lifetime::PublishedArena& arena, T& value) { lifetime::resource_ref<vsl::impl::BufferRef>(arena, value); };
+
+    static_assert(BorrowBlock<const lifetime::PublishedArena&> && !BorrowBlock<lifetime::PublishedArena>);
+    static_assert(BorrowBuffer<const lifetime::PublishedArena&> && !BorrowBuffer<lifetime::PublishedArena>);
+    static_assert(!BorrowHeader<lifetime::ArenaBuilder> && !BorrowHeader<lifetime::PublishedArena>);
+    static_assert(ExportBuffer<lifetime::SlotKey<vsl::impl::BufferImpl>> && !ExportBuffer<vsl::impl::BufferImpl>);
 
     class BufferArenaVulkanIntegrationTest : public vsl_test::VulkanIntegrationTest {
         bool validate_vulkan() const override;
@@ -98,11 +113,31 @@ namespace {
         auto& second = block->at<vsl::impl::BufferImpl>(buffers.slots[1].offset);
         EXPECT_EQ(&first, lifetime::resource_ref<vsl::impl::BufferRef>(buffers.arena, *buffers.first).get());
         EXPECT_EQ(&second, lifetime::resource_ref<vsl::impl::BufferRef>(buffers.arena, *buffers.second).get());
-        EXPECT_EQ(lifetime::resource_ref<vsl::impl::BufferRef>(buffers.arena, first).owner(), buffers.arena.owner());
 
         auto other = buffers.slots;
         other[1].offset += other[1].alignment;
         EXPECT_EQ(buffers.arena.block(other).error(), lifetime::LifetimeError::PLAN_MISMATCH);
+    }
+
+    TEST_F(BufferArenaVulkanIntegrationTest, ExportedReferenceAlwaysOwnsTheArenaItResolvesFrom) {
+        auto left = make_two_buffers(device);
+        auto right = make_two_buffers(device);
+        auto* expected = right.arena.find(*right.first);
+        const std::weak_ptr<vsl::impl::ResourceHeader> owner = right.arena.owner();
+        // 同じ計画のkeyは使い回せるが、実体と所有は必ず取得先のarenaに揃う。
+        auto ref = lifetime::resource_ref<vsl::impl::BufferRef>(std::exchange(right.arena, {}), *left.first);
+        EXPECT_EQ(ref.get(), expected);
+        EXPECT_EQ(ref.owner(), owner.lock());
+        EXPECT_NE(ref.owner(), left.arena.owner());
+        ref = {};
+        EXPECT_TRUE(owner.expired());
+    }
+
+    TEST_F(BufferArenaVulkanIntegrationTest, InvalidPlanIsRejectedBeforeAllocatingItsRegion) {
+        constexpr std::array plan{storage::Slot{1, SIZE_MAX - 1, 8}};
+        const auto result = lifetime::ArenaBuilder::Create(device.data_, plan);
+        ASSERT_FALSE(result);
+        EXPECT_EQ(result.error(), storage::LayoutError::MISALIGNED_OFFSET);
     }
 
     TEST_F(BufferArenaVulkanIntegrationTest, CopiesAcrossPlacementsRetainTheArenaOnce) {

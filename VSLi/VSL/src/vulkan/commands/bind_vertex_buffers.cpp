@@ -1,4 +1,4 @@
-#include <VSL/vulkan/_pimpls.hpp>
+#include <VSL/storage/buffer_impl.hpp>
 
 #include <VSL/vulkan/commands/bind_vertex_buffers.hpp>
 

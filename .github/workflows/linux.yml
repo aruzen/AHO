@@ -33,7 +33,7 @@ jobs:
       - name: Check source paths
         run: python3 tools/cmake/check_source_paths.py
       - name: Configure
-        run: cmake --preset linux-debug -DAHO_BUILD_TYPED_EXAMPLE=ON -DAHO_BUILD_TRIANGLE_EXAMPLE=ON -DAHO_BUILD_GLTF_EXAMPLE=ON
+        run: cmake --preset linux-debug -DVSL_STATIC_LAYOUT=ON -DAHO_BUILD_TYPED_EXAMPLE=ON -DAHO_BUILD_TRIANGLE_EXAMPLE=ON -DAHO_BUILD_GLTF_EXAMPLE=ON
       - name: Build libraries, samples and tests
         run: cmake --build --preset linux-debug --parallel 2
       - name: Test with a virtual display and software Vulkan

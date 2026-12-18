@@ -1,5 +1,6 @@
 #pragma once
 #include "vulkan_fixture.hpp"
+#include <VSL/storage/buffer_impl.hpp>
 #include <VSL/vulkan/commands/copy_buffer_to_image.hpp>
 #include <VSL/vulkan/commands/copy_image_to_buffer.hpp>
 #include <array>

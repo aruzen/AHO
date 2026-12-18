@@ -1,6 +1,6 @@
 #include <VSL/vulkan/commands/copy_image_to_buffer.hpp>
 
-#include <VSL/vulkan/_pimpls.hpp>
+#include <VSL/storage/buffer_impl.hpp>
 
 #include "../image_format.hpp"
 #include <limits>

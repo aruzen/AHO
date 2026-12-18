@@ -5,7 +5,7 @@
 #include <VSL/operation/descriptor_ops.hpp>
 #include <VSL/define.hpp>
 
-#include <VSL/vulkan/_pimpls.hpp>
+#include <VSL/storage/buffer_impl.hpp>
 #include <VSL/exceptions.hpp>
 
 #include <VSL/vulkan/descriptor.hpp>

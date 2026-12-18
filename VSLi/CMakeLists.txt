@@ -196,6 +196,11 @@ endif()
 
 set_target_properties(VSL PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
+option(VSL_STATIC_LAYOUT "Generate target-specific CPU layouts for Typed arenas" OFF)
+if(VSL_STATIC_LAYOUT)
+    include(StaticLayout.cmake)
+endif()
+
 install(TARGETS VSL
         EXPORT VSLTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

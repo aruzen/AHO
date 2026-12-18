@@ -1,4 +1,5 @@
 #include "support/vulkan_fixture.hpp"
+#include <VSL/storage/buffer_impl.hpp>
 #include <VSL/utils/spir_reflector.hpp>
 #include <span>
 #include "support/temporary_directory.hpp"

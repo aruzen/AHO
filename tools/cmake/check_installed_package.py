@@ -3,6 +3,7 @@
 
 import argparse
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -45,13 +46,30 @@ def main():
     prefixes = [str(relocated), str(dependency), cache.get('CMAKE_PREFIX_PATH', '')]
     source = Path(__file__).resolve().parent / 'consumer'
     consumer = work / 'consumer'
-    options = [f'-DCMAKE_PREFIX_PATH={";".join(prefixes)}']
+    layout = cache.get('VSL_STATIC_LAYOUT', 'OFF')
+    options = [f'-DCMAKE_PREFIX_PATH={";".join(prefixes)}', f'-DCHECK_STATIC_LAYOUT={layout}']
     for name in ('CMAKE_CXX_COMPILER', 'CMAKE_BUILD_TYPE', 'CMAKE_OSX_SYSROOT', 'CMAKE_OSX_ARCHITECTURES'):
         if cache.get(name):
             options.append(f'-D{name}={cache[name]}')
     run('cmake', '-S', str(source), '-B', str(consumer), '-G', 'Ninja', *options, *args.cmake_arg)
     run('cmake', '--build', str(consumer), '--parallel', '2')
     run('ctest', '--test-dir', str(consumer), '--output-on-failure')
+    if layout == 'ON':
+        # インストールしたテスト用コピーだけの版・寸法を変え、リンク時に取り違えを検出する。
+        header = relocated / 'include/vsl-layout/VSL/utils/static_layout.hpp'
+        original_text = header.read_text()
+        declaration = re.search(r'ImplLayout<impl::BufferImpl, (\d+), (\d+), (\d+)>', original_text)
+        revision, size, alignment = map(int, declaration.groups())
+        try:
+            for version, stride in ((revision + 1, size), (revision, size + alignment)):
+                changed = f'ImplLayout<impl::BufferImpl, {version}, {stride}, {alignment}>'
+                header.write_text(original_text.replace(declaration.group(), changed))
+                result = subprocess.run(['cmake', '--build', str(consumer), '--target', 'layout-consumer'],
+                                        capture_output=True, text=True)
+                if not result.returncode or 'verify_layout' not in result.stdout + result.stderr:
+                    raise RuntimeError(f'配置の不一致をリンク時に拒否できませんでした\n{result.stdout}{result.stderr}')
+        finally:
+            header.write_text(original_text)
     print(f'Relocated package verified: {work}')
 
 

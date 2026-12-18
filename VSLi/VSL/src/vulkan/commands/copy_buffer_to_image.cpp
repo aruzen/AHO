@@ -2,7 +2,7 @@
 // Created by morimoto_hibiki on 2025/10/22.
 //
 
-#include <VSL/vulkan/_pimpls.hpp>
+#include <VSL/storage/buffer_impl.hpp>
 
 #include <VSL/vulkan/commands/copy_buffer_to_image.hpp>
 

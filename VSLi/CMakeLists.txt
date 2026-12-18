@@ -188,7 +188,8 @@ target_include_directories(VSL PUBLIC
         "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 # 内部のoperation等は製品VSLのビルドだけで参照し、公開・インストールしない。
 target_include_directories(VSL PRIVATE "${VSL_HOME}/src/private")
-target_link_libraries(VSL PUBLIC Vulkan::Vulkan PRIVATE glfw spirv-cross-core)
+# Typed の公開ヘッダーから _pimpls.hpp を介して GLFW の型も参照する。
+target_link_libraries(VSL PUBLIC Vulkan::Vulkan glfw PRIVATE spirv-cross-core)
 
 if(APPLE)
     target_link_libraries(VSL PRIVATE "-framework Cocoa" "-framework OpenGL" "-framework IOKit")

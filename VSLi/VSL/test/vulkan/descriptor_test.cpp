@@ -260,24 +260,25 @@ namespace {
         const auto image_request = [](vsl::ImageType usage) {
             return vsl::impl::ImageRequest{.usage = usage, .properties = vsl::MemoryProperty::DEVICE_LOCAL, .width = 1, .height = 1, .format = vk::Format::eR8G8B8A8Unorm};
         };
-        ASSERT_TRUE(lifetime::emplace_resource<operation::BufferRecipe>(*builder, 0, {.size = sizeof(TEXEL), .usage = vsl::MemoryType::TRANSFER_SOURCE, .properties = vsl::MemoryProperty::HOST_VISIBLE}));
-        ASSERT_TRUE(lifetime::emplace_resource<operation::ImageRecipe>(*builder, 1, image_request(STORAGE | TRANSFER_DST)));
+        const auto upload_key = lifetime::emplace_resource<operation::BufferRecipe>(*builder, 0, {.size = sizeof(TEXEL), .usage = vsl::MemoryType::TRANSFER_SOURCE, .properties = vsl::MemoryProperty::HOST_VISIBLE});
+        ASSERT_TRUE(upload_key);
+        const auto stored_key = lifetime::emplace_resource<operation::ImageRecipe>(*builder, 1, image_request(STORAGE | TRANSFER_DST));
+        ASSERT_TRUE(stored_key);
         // 単独生成と同じ検査で構築前に拒否し、構築済みのslotは変えない。
         EXPECT_THROW(lifetime::emplace_resource<operation::ImageRecipe>(*builder, 2, {}), std::invalid_argument);
         EXPECT_EQ(builder->constructed(), 2u);
-        ASSERT_TRUE(lifetime::emplace_resource<operation::ImageRecipe>(*builder, 2, image_request(SAMPLED | TRANSFER_DST)));
+        const auto sampled_key = lifetime::emplace_resource<operation::ImageRecipe>(*builder, 2, image_request(SAMPLED | TRANSFER_DST));
+        ASSERT_TRUE(sampled_key);
         EXPECT_THROW(lifetime::emplace_resource<operation::SamplerRecipe>(*builder, 3, {static_cast<vsl::SamplingMode>(-1)}), std::invalid_argument);
-        ASSERT_TRUE(lifetime::emplace_resource<operation::SamplerRecipe>(*builder, 3, {vsl::SamplingMode::NEAREST, vsl::EdgeMode::CLAMP_TO_EDGE}));
+        const auto sampler_key = lifetime::emplace_resource<operation::SamplerRecipe>(*builder, 3, {vsl::SamplingMode::NEAREST, vsl::EdgeMode::CLAMP_TO_EDGE});
+        ASSERT_TRUE(sampler_key);
         auto arena = std::move(*builder).publish();
         ASSERT_TRUE(arena);
-        const auto block = arena->block(plan->slots);
-        ASSERT_TRUE(block);
-
-        vsl::BufferAccessor upload(lifetime::resource_ref<vsl::impl::BufferRef>(*arena, block->at<vsl::impl::BufferImpl>(plan->slots[0].offset)));
+        vsl::BufferAccessor upload(lifetime::resource_ref<vsl::impl::BufferRef>(*arena, *upload_key));
         upload.data().write(std::as_bytes(std::span(TEXEL)));
-        const vsl::ImageAccessor stored{lifetime::resource_ref<vsl::impl::ImageRef>(*arena, block->at<vsl::impl::ImageImpl>(plan->slots[1].offset))};
-        const vsl::ImageAccessor sampled{lifetime::resource_ref<vsl::impl::ImageRef>(*arena, block->at<vsl::impl::ImageImpl>(plan->slots[2].offset))};
-        const vsl::SamplerAccessor sampler{lifetime::resource_ref<vsl::impl::SamplerRef>(*arena, block->at<vsl::impl::SamplerImpl>(plan->slots[3].offset))};
+        const vsl::ImageAccessor stored{lifetime::resource_ref<vsl::impl::ImageRef>(*arena, *stored_key)};
+        const vsl::ImageAccessor sampled{lifetime::resource_ref<vsl::impl::ImageRef>(*arena, *sampled_key)};
+        const vsl::SamplerAccessor sampler{lifetime::resource_ref<vsl::impl::SamplerRef>(*arena, *sampler_key)};
         EXPECT_NE(stored.data_, sampled.data_);
         EXPECT_EQ(stored.data_.owner(), upload.backend().owner());
         expect_images_read(stored, sampled, sampler, upload,

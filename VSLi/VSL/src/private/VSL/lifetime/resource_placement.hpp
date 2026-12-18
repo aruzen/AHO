@@ -32,12 +32,9 @@ namespace VSL_NAMESPACE::lifetime {
     template<ResourceRecipe R>
     std::expected<SlotKey<typename R::Impl>, LifetimeError> emplace_resource(ArenaBuilder& builder, std::size_t index, const typename R::Request& request);
 
-    // 動的な参照。keyの型とoffsetが構築済みのslotと一致しなければ空を返す。
+    // 所有参照は同一arenaから実体とownerを取得する。別の領域で借用した実体を受け取らない。
     template<class Ref, class T>
     Ref resource_ref(const PublishedArena& arena, SlotKey<T> key);
-    // 静的な参照。Block::atで借用した実体と、arena全体の所有を組にする。
-    template<class Ref, class T>
-    Ref resource_ref(const PublishedArena& arena, T& borrowed);
 
     // 寿命が揃う同種の資源を要求の順に一つのarenaへ置く。戻り値は全て同じ所有単位を共有する。
     template<ResourceRecipe R>
@@ -64,20 +61,20 @@ namespace VSL_NAMESPACE::lifetime {
         return value ? Ref(*value, arena.owner()) : Ref{};
     }
 
-    template<class Ref, class T>
-    Ref resource_ref(const PublishedArena& arena, T& borrowed) {
-        return Ref(borrowed, arena.owner());
-    }
-
     template<ResourceRecipe R>
     std::vector<typename R::Ref> place_resources(std::shared_ptr<impl::LogicalDeviceImpl> device, std::span<const typename R::Request> requests) {
         using Impl = typename R::Impl;
         if (requests.empty())
             return {};
-        const std::vector<storage::Footprint> elements(requests.size(), storage::footprint_of<Impl>());
-        std::vector<storage::Slot> slots(requests.size());
-        if (!storage::plan_layout(elements, slots))
-            throw std::length_error("Resource arena layout overflow");
+        storage::LayoutPlanner planner;
+        std::vector<storage::Slot> slots;
+        slots.reserve(requests.size());
+        for (std::size_t index = 0; index < requests.size(); ++index) {
+            const auto slot = planner.place(storage::footprint_of<Impl>());
+            if (!slot)
+                throw std::length_error("Resource arena layout overflow");
+            slots.push_back(*slot);
+        }
         auto builder = ArenaBuilder::Create(std::move(device), slots);
         if (!builder)
             throw std::length_error("Resource arena reservation failed");
@@ -93,8 +90,9 @@ namespace VSL_NAMESPACE::lifetime {
             throw std::logic_error("Resource arena plan mismatch");
         std::vector<typename R::Ref> result;
         result.reserve(slots.size());
+        const auto owner = arena->owner();
         for (const storage::Slot& slot : slots)
-            result.push_back(resource_ref<typename R::Ref>(*arena, block->at<Impl>(slot.offset)));
+            result.emplace_back(block->at<Impl>(slot.offset), owner);
         return result;
     }
 } // namespace VSL_NAMESPACE::lifetime

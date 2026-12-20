@@ -4,7 +4,7 @@
 #include <stdexcept>
 
 namespace VSL_NAMESPACE::command {
-    ImageUpload::ImageUpload(BufferAccessor* source, ImageAccessor image, ImageLayout layout, ImageRegion region, std::size_t offset)
+    ImageUpload::ImageUpload(const BufferAccessor* source, ImageAccessor image, ImageLayout layout, ImageRegion region, std::size_t offset)
         : copy(image, source, ImageLayout::TRANSFER_DST_OPTIMAL, region, offset), current_layout(layout) {
     }
 

@@ -5,7 +5,7 @@
 namespace VSL_NAMESPACE::command {
     // RenderPass外で範囲を転送し、後続のGPUアクセスへ可視化する。送信・待機は行わない。
     struct CopyBuffer : Command {
-        CopyBuffer(BufferAccessor* source, BufferAccessor* destination, std::size_t bytes,
+        CopyBuffer(const BufferAccessor* source, const BufferAccessor* destination, std::size_t bytes,
                    std::size_t source_offset = 0, std::size_t destination_offset = 0, bool host_read = false);
 
         void validate() const;

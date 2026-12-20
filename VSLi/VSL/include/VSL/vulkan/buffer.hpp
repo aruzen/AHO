@@ -153,7 +153,7 @@ namespace VSL_NAMESPACE {
 
     template<typename... Args>
     bool VSL_NAMESPACE::BufferAccessor::copy(const Args&... args) {
-        auto buff = this->data();
+        auto buff = map_for_copy();
         size_t offset = 0;
         const bool copied = helper::copy_with_shift_offset(buff.data, buff.size, offset, args...);
         flush_copied(buff, offset);
@@ -187,7 +187,7 @@ namespace VSL_NAMESPACE {
 
     template<typename T>
     bool BufferAccessor::copy(T* t, size_t size) {
-        auto buff = this->data();
+        auto buff = map_for_copy();
         if (size > buff.size / sizeof(T))
             return false;
         if (size == 0)
@@ -246,7 +246,7 @@ namespace VSL_NAMESPACE {
         if constexpr (not contain<mem_property, MemoryProperty::HOST_COHERENT>()) {
             return BufferAccessor::copy(args...);
         } else {
-            auto buff = this->data();
+            auto buff = map_for_copy();
             return buff.copy(args...);
         }
     }
@@ -257,7 +257,7 @@ namespace VSL_NAMESPACE {
         if constexpr (not contain<mem_property, MemoryProperty::HOST_COHERENT>()) {
             return BufferAccessor::copy(t, size);
         } else {
-            auto buff = this->data();
+            auto buff = map_for_copy();
             if (size > buff.size / sizeof(T))
                 return false;
             if (size)

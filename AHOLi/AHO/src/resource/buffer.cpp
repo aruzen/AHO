@@ -102,7 +102,7 @@ namespace AHO_NAMESPACE::resource {
         return _state->device;
     }
 
-    VSL_NAMESPACE::BufferAccessor& BufferBinding::native() const {
+    const VSL_NAMESPACE::BufferAccessor& BufferBinding::native() const& {
         if (!_state)
             throw std::logic_error("Buffer binding is empty");
         if (!_state->native)

@@ -62,7 +62,10 @@ namespace VSL_NAMESPACE::typed {
             using Type = std::tuple<std::optional<typename BundleValue<Schema, Specs>::Type>...>;
         };
         template<typename Schema>
-        using BundleStorageType = typename BundleStorage<Schema, typename Schema::Allocations>::Type;
+        struct BundleStorageType {
+            typename BundleStorage<Schema, typename Schema::Allocations>::Type values;
+            BufferBlock block;
+        };
         template<typename Tuple>
         struct BundleSets;
         template<typename... Sets>
@@ -90,11 +93,11 @@ namespace VSL_NAMESPACE::typed {
         auto make_bundle_storage(LogicalDeviceAccessor device, const ResourceAllocationPlan<Schema>& plan, const Inputs& inputs);
         template<typename Schema, BindingKey key, typename Storage>
         decltype(auto) bundle_value(Storage& storage);
-        template<typename Schema, typename Set>
+        template<typename Schema, typename Set, typename Placement>
         void connect_bundle_set(TypedDescriptorSet<typename Set::Layout>& set, const BundleStorageType<Schema>& frame, const BundleSharedState<Schema>& shared);
-        template<typename Schema, typename Set>
+        template<typename Schema, typename Set, typename Placement>
         auto make_bundle_set(LogicalDeviceAccessor device, graphic_resource::ManagerInterface& manager, const BundleStorageType<Schema>& frame, const BundleSharedState<Schema>& shared);
-        template<typename Schema>
+        template<typename Schema, typename Placement>
         auto make_bundle_sets(LogicalDeviceAccessor device, graphic_resource::ManagerInterface& manager, const BundleStorageType<Schema>& frame, const BundleSharedState<Schema>& shared);
         template<typename Placement, typename Schema, typename Inputs>
         auto make_bundle_shared(LogicalDeviceAccessor device, graphic_resource::ManagerInterface& manager, const ResourceAllocationPlan<Schema>& plan, const Inputs& inputs);
@@ -190,29 +193,35 @@ namespace VSL_NAMESPACE::typed {
         template<ResourceScope scope, typename Placement, typename Schema, typename Inputs>
         auto make_bundle_storage(LogicalDeviceAccessor device, const ResourceAllocationPlan<Schema>& plan, const Inputs& inputs) {
             BundleStorageType<Schema> storage;
-            auto buffers = Placement::Place(device, bundle_buffer_requests<scope>(plan));
+            const auto requests = bundle_buffer_requests<scope>(plan);
+            auto buffers = [&] {
+                if constexpr (std::same_as<Placement, StaticPlacement>)
+                    return Placement::PlaceBundle(device, requests, storage.block);
+                else
+                    return Placement::Place(device, requests);
+            }();
             std::span<impl::BufferRef> placed(buffers);
             if (placed.size() != bundle_slot_count<scope, Schema>())
                 throw std::logic_error("Typed buffer placement returned the wrong slot count");
             bundle_for_each<typename Schema::Allocations>([&]<typename Spec>() {
                 if constexpr (Spec::SCOPE == scope)
-                    std::get<Schema::Index(Spec::SET, Spec::BINDING)>(storage).emplace(make_bundle_values<Schema, Spec>(placed, plan, inputs));
+                    std::get<Schema::Index(Spec::SET, Spec::BINDING)>(storage.values).emplace(make_bundle_values<Schema, Spec>(placed, plan, inputs));
             });
             return storage;
         }
         template<typename Schema, BindingKey key, typename Storage>
         decltype(auto) bundle_value(Storage& storage) {
             constexpr auto source = Schema::PLACEMENT.resolve(key);
-            return std::get<source.entry>(storage).value()[source.local];
+            return std::get<source.entry>(storage.values).value()[source.local];
         }
-        template<typename Schema, typename Set>
+        template<typename Schema, typename Set, typename Placement>
         void connect_bundle_set(TypedDescriptorSet<typename Set::Layout>& set, const BundleStorageType<Schema>& frame, const BundleSharedState<Schema>& shared) {
             bundle_for_each<typename Set::Bindings>([&]<typename Binding>() {
                 using Spec = typename Schema::template Spec<Set::SET, Binding::POINT.binding>;
                 constexpr auto binding = Binding::POINT.binding;
                 const auto& storage = Spec::SCOPE == ResourceScope::PER_FRAME ? frame : shared.resources;
                 if constexpr (Spec::EXTERNAL) {
-                    const auto& values = std::get<Schema::Index(Set::SET, binding)>(storage).value();
+                    const auto& values = std::get<Schema::Index(Set::SET, binding)>(storage.values).value();
                     if constexpr (Binding::POINT.amount == 1)
                         set.template write<binding>(values[0]);
                     else
@@ -226,20 +235,22 @@ namespace VSL_NAMESPACE::typed {
                     }(std::make_index_sequence<Binding::POINT.amount>{});
                 }
             });
+            if constexpr (std::same_as<Placement, StaticPlacement>)
+                Placement::template Connect<Schema, Set>(*set.resource_use(), frame.block, shared.resources.block);
         }
-        template<typename Schema, typename Set>
+        template<typename Schema, typename Set, typename Placement>
         auto make_bundle_set(LogicalDeviceAccessor device, graphic_resource::ManagerInterface& manager, const BundleStorageType<Schema>& frame, const BundleSharedState<Schema>& shared) {
             if constexpr (Schema::SetIsPerFrame(Set::SET)) {
                 TypedDescriptorSet<typename Set::Layout> result(device, manager);
-                connect_bundle_set<Schema, Set>(result, frame, shared);
+                connect_bundle_set<Schema, Set, Placement>(result, frame, shared);
                 return result;
             } else
                 return std::get<Schema::SetIndex(Set::SET)>(shared.sets).value();
         }
-        template<typename Schema>
+        template<typename Schema, typename Placement>
         auto make_bundle_sets(LogicalDeviceAccessor device, graphic_resource::ManagerInterface& manager, const BundleStorageType<Schema>& frame, const BundleSharedState<Schema>& shared) {
             return [&]<size_t... indices>(std::index_sequence<indices...>) {
-                return typename BundleSets<typename Schema::Resources::Sets>::Type{make_bundle_set<Schema, typename Schema::Resources::template Set<indices>>(device, manager, frame, shared)...};
+                return typename BundleSets<typename Schema::Resources::Sets>::Type{make_bundle_set<Schema, typename Schema::Resources::template Set<indices>, Placement>(device, manager, frame, shared)...};
             }(std::make_index_sequence<Schema::Resources::COUNT>{});
         }
         template<typename Placement, typename Schema, typename Inputs>
@@ -251,7 +262,7 @@ namespace VSL_NAMESPACE::typed {
                 if constexpr (!Schema::SetIsPerFrame(Set::SET)) {
                     auto& target = std::get<Schema::SetIndex(Set::SET)>(shared->sets);
                     target.emplace(device, manager);
-                    connect_bundle_set<Schema, Set>(*target, shared->resources, *shared);
+                    connect_bundle_set<Schema, Set, Placement>(*target, shared->resources, *shared);
                 }
             });
             return shared;

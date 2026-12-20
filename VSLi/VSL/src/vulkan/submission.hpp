@@ -1,9 +1,11 @@
 #pragma once
 #include <VSL/vulkan/_pimpls.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 // 送信の結果とWorkの保持を扱う内部処理。
@@ -24,7 +26,8 @@ namespace VSL_NAMESPACE::impl {
         CompletionRetention(const CompletionRetention&) = delete;
         CompletionRetention& operator=(const CompletionRetention&) = delete;
         // Workが同じcontrol blockを保持済みなら追加しない。
-        void add(std::shared_ptr<void> owner);
+        template<class T>
+        void add(const std::shared_ptr<T>& owner);
         void commit() noexcept { _committed = true; }
     };
 
@@ -84,4 +87,18 @@ namespace VSL_NAMESPACE::impl {
     void collect_unresolved(LogicalDeviceImpl& device, vk::Result idle) noexcept;
     // 預けているWorkの数。
     std::size_t unresolved_count(LogicalDeviceImpl& device) noexcept;
+
+    template<class T>
+    void CompletionRetention::add(const std::shared_ptr<T>& owner) {
+        if (!_work || !owner.use_count())
+            return;
+        const auto same = [&](const std::shared_ptr<void>& held) { return !held.owner_before(owner) && !owner.owner_before(held); };
+        if (std::ranges::any_of(_work->completion_resources, same) || std::ranges::any_of(_work->resources, same))
+            return;
+        if (!_reserved)
+            throw std::logic_error("Buffer retention exceeds its reservation");
+        // 異なる型の alias も control block を比較し、初回だけ強参照を取得する。
+        _work->completion_resources.emplace_back(owner);
+        --_reserved;
+    }
 } // namespace VSL_NAMESPACE::impl

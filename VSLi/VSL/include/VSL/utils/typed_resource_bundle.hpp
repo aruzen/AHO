@@ -90,7 +90,7 @@ namespace VSL_NAMESPACE::typed {
     TypedResourceFrame<Schema>::TypedResourceFrame(Placement, LogicalDeviceAccessor device, graphic_resource::ManagerInterface& manager,
                                                    std::shared_ptr<detail::BundleSharedState<Schema>> shared, const ResourceAllocationPlan<Schema>& plan)
         : _shared(std::move(shared)), _resources(detail::make_bundle_storage<ResourceScope::PER_FRAME, Placement>(device, plan, std::tuple<>{})),
-          _sets(detail::make_bundle_sets<Schema>(device, manager, _resources, *_shared)) {}
+          _sets(detail::make_bundle_sets<Schema, Placement>(device, manager, _resources, *_shared)) {}
 
     template<typename Schema>
     template<std::uint32_t set, std::uint32_t binding, size_t element>

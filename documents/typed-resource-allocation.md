@@ -61,6 +61,14 @@ Bundle resources(context.commands(), context.descriptor_manager(), sizes);
 
 現時点の bundle による内部資源の自動生成は Buffer が対象。画像の形式、サイズ、使用方法や Sampler の設定は descriptor の型だけでは決まらないため、既存の画像と Sampler は外部入力で接続する。
 
+### 記録時の参照と保持
+
+固定配置の set には、寿命群ごとに参照する slot をコンパイル時に選んだ記録処理を接続する。記録時には各ブロックを Work へ保持し、`FixedBlock::at<I>()` で基点と定数 offset から実体を借りて物理世代の使用を登録する。同じ set 内で同じ ID が複数回登場しても登録は一度。同じブロックが複数の set に登場した場合は control block を照合してから強参照を追加する。descriptor の native handle は write 済みのものを bind する。
+
+外部入力には個別の所有と使用通知を維持する。set のコピーを使って binding を書き換えた場合は、その set の固定記録処理を外し、次の記録から更新済みの参照一覧を使う。このため従来の `ResourceUse` 一覧は構築時に引き続き作る。利用者が取得する Buffer や view も所有参照を持つ。
+
+通常の `CopyBuffer` はコマンド生成時に source と destination を解決して保持する。記録時には保持済みの所有者を参照で比較し、同じブロックは一度だけ Work に追加する。
+
 この経路では slot ごとの破棄記録や配置表を確保しない。要求と参照の一時配列、各ラッパーが共有する所有権、descriptor、Vulkan デバイスメモリは残る。配置を切り替えても、コマンドによる保持や完了・取消の契約は共通。
 
 ## 宣言からの自動生成

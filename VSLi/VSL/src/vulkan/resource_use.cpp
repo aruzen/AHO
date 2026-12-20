@@ -31,18 +31,29 @@ namespace VSL_NAMESPACE {
         return !_uses.empty();
     }
     bool ResourceUseState::wait(std::uint64_t timeout) const {
-        discard_finished();
-        if (std::ranges::any_of(_uses, [](const auto& use) { return Completion{use.lock()}.status() == Completion::Status::PENDING; }))
-            return false;
+        return WaitAll({this}, timeout);
+    }
+    bool ResourceUseState::WaitAll(std::initializer_list<const ResourceUseState*> states, std::uint64_t timeout) {
         const auto start = std::chrono::steady_clock::now();
-        for (const auto& use : _uses) {
-            const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
-            const auto remaining = timeout == UINT64_MAX ? UINT64_MAX : (std::uint64_t(elapsed) < timeout ? timeout - std::uint64_t(elapsed) : 0);
-            const auto completion = Completion{use.lock()};
-            if (completion && !completion.wait(remaining))
+        for (const auto* state : states) {
+            if (!state)
+                continue;
+            state->discard_finished();
+            if (std::ranges::any_of(state->_uses, [](const auto& use) { return Completion{use.lock()}.status() == Completion::Status::PENDING; }))
                 return false;
         }
-        discard_finished();
+        for (const auto* state : states) {
+            if (!state)
+                continue;
+            for (const auto& use : state->_uses) {
+                const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+                const auto remaining = timeout == UINT64_MAX ? UINT64_MAX : (std::uint64_t(elapsed) < timeout ? timeout - std::uint64_t(elapsed) : 0);
+                const auto completion = Completion{use.lock()};
+                if (completion && !completion.wait(remaining))
+                    return false;
+            }
+            state->discard_finished();
+        }
         return true;
     }
     void ResourceUseState::require_idle() const {
@@ -64,7 +75,8 @@ namespace VSL_NAMESPACE {
             _uses.push_back(completion.data_);
     }
     void ResourceUse::record(const CommandBuffer& buffer) const {
-        if (!state && !owner)
+        const auto additional = observer.lock();
+        if (!state && !owner && !additional)
             return;
         const auto completion = buffer.completion();
         if (!completion || completion.status() != Completion::Status::PENDING)
@@ -77,6 +89,8 @@ namespace VSL_NAMESPACE {
         }
         if (state)
             state->mark_used(completion);
+        if (additional && additional != state)
+            additional->mark_used(completion);
     }
     ResourceUseGroup::ResourceUseGroup(size_t bindings, std::shared_ptr<void> owner)
         : _owner(std::move(owner)), _bindings(bindings) {}

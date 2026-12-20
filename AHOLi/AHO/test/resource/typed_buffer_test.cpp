@@ -6,6 +6,7 @@
 #include <VSL/utils/typed_compute.hpp>
 #include <VSL/utils/typed_pipeline.hpp>
 #include <VSL/utils/typed_resource_bundle.hpp>
+#include <VSL/vulkan/commands/copy_buffer.hpp>
 #include "support/render_fixture.hpp"
 
 namespace {
@@ -60,6 +61,67 @@ namespace {
         EXPECT_THROW(r::vertex_view<float>(source), std::invalid_argument);
     }
 
+    TEST_F(TypedAHOBufferVulkanIntegrationTest, NativeCopyBlocksEveryAliasUntilCancellation) {
+        Host source(device, 4), destination(device, 4);
+        auto alias = r::make_custom_buffer(destination.native());
+        auto manager = make_manager();
+        auto other = make_manager();
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        auto concurrent = other.start_phase<vsl::ComputePhase>();
+        phase << vsl::command::CopyBuffer(&source.native(), &destination.native(), 4);
+        EXPECT_TRUE(source.busy());
+        EXPECT_TRUE(alias.busy());
+        EXPECT_FALSE(destination.wait(0));
+        EXPECT_THROW(alias.map(), std::logic_error);
+        EXPECT_THROW(source.write({}), std::logic_error);
+        EXPECT_THROW(destination.reserve(16), std::logic_error);
+        EXPECT_NO_THROW(alias.binding().check_available(phase.completion()));
+        EXPECT_THROW(alias.binding().check_available(concurrent.completion()), std::logic_error);
+        phase.cancel();
+        EXPECT_TRUE(alias.wait(0));
+        EXPECT_FALSE(source.busy());
+        EXPECT_NO_THROW(destination.reserve(16));
+        concurrent.cancel();
+    }
+
+    TEST_F(TypedAHOBufferVulkanIntegrationTest, BusyReplacementIsRejectedBeforePublication) {
+        using Native = std::remove_cvref_t<decltype(std::declval<Host&>().native())>;
+        struct Reuse {
+            Native candidate;
+            Native reallocate(const Native&, std::size_t) { return candidate; }
+        };
+        Host source(device, 16), candidate(device, 16);
+        auto buffer = r::make_custom_buffer(Native(device, 4), Reuse{candidate.native()});
+        const auto original = buffer.binding().owner();
+        auto manager = make_manager();
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        phase << vsl::command::CopyBuffer(&source.native(), &candidate.native(), 16);
+        EXPECT_THROW(buffer.reserve(16), std::logic_error);
+        EXPECT_EQ(buffer.binding().owner(), original);
+        phase.cancel();
+        buffer.reserve(16);
+        EXPECT_EQ(buffer.native().backend().use_state(), candidate.native().backend().use_state());
+    }
+
+    TEST_F(TypedAHOBufferVulkanIntegrationTest, SnapshotDoesNotPinReplacementStorage) {
+        std::weak_ptr<void> replacement;
+        auto view = [&] {
+            Host buffer(device, 4);
+            auto snapshot = r::uniform_view<std::uint32_t>(buffer);
+            buffer.reserve(64);
+            replacement = buffer.native().backend().owner();
+            return snapshot;
+        }();
+        EXPECT_TRUE(replacement.expired());
+        auto manager = make_manager();
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        const auto value = view.descriptor();
+        value.use.record(manager.get_buffer());
+        EXPECT_TRUE(value.buffer.use_state()->busy());
+        phase.cancel();
+        EXPECT_FALSE(value.buffer.use_state()->busy());
+    }
+
     TEST_F(TypedAHOBufferVulkanIntegrationTest, DispatchTracksAhoBuffersAndBlocksCpuUpdatesUntilCompletion) {
         const std::uint32_t value = 37, zero = 0;
         Host uniform(device, sizeof(value)), output(device, sizeof(zero));
@@ -69,12 +131,19 @@ namespace {
         t::TypedDescriptorSet<Set> set(device, descriptors);
         set.write<0>(r::uniform_view<std::uint32_t>(uniform));
         set.write<1>(r::storage_view<std::uint32_t>(output));
+        const auto old = uniform.native().backend();
+        uniform.reserve(64);
+        uniform.write(std::as_bytes(std::span(&zero, 1)));
         vsl::Shader<vsl::ShaderType::COMPUTE> shader(device, vsl_test::shader_path("typed_frame.comp.spv"));
         t::TypedComputePipeline<Schema> pipeline(device, vsl::pipeline_layout::ShaderGroup("AHO buffers", {shader}));
         auto manager = make_manager().independent(1);
         auto phase = manager.start_phase<vsl::ComputePhase>();
         phase << pipeline.bind_resources(set).dispatch(1);
         EXPECT_TRUE(uniform.busy());
+        EXPECT_FALSE(uniform.wait(0));
+        EXPECT_TRUE(old.use_state()->busy());
+        EXPECT_FALSE(uniform.native().backend().use_state()->busy());
+        EXPECT_TRUE(output.native().backend().use_state()->busy());
         EXPECT_TRUE(output.busy());
         EXPECT_FALSE(output.wait(0));
         EXPECT_THROW(uniform.write({}), std::logic_error);
@@ -90,6 +159,7 @@ namespace {
         std::uint32_t result = 0;
         std::memcpy(&result, output.read(sizeof(result)).data(), sizeof(result));
         EXPECT_EQ(result, value);
+        EXPECT_FALSE(old.use_state()->busy());
         EXPECT_FALSE(uniform.busy());
         EXPECT_NO_THROW(uniform.write({}));
     }
@@ -106,17 +176,21 @@ namespace {
         t::TypedComputePipeline<Schema> pipeline(device, vsl::pipeline_layout::ShaderGroup("AHO external", {shader}));
         auto phase = manager.start_phase<vsl::ComputePhase>();
         const auto& frame = bundle.get(phase);
+        auto output = r::make_custom_buffer(frame.buffer<0, 1>().backend());
         phase << frame.bind_resources(pipeline).dispatch(1);
         EXPECT_TRUE(input.busy());
+        EXPECT_TRUE(output.busy());
+        EXPECT_THROW(output.write({}), std::logic_error);
         EXPECT_THROW(input.write({}), std::logic_error);
         auto buffer = manager.get_buffer();
         vk::MemoryBarrier barrier{.srcAccessMask = vk::AccessFlagBits::eShaderWrite, .dstAccessMask = vk::AccessFlagBits::eHostRead};
         buffer.data_->command_buffers[0].pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eHost, {}, barrier, {}, {});
         ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
         ASSERT_TRUE(phase.completion().wait());
-        auto native = frame.buffer<0, 1>().backend();
-        auto mapped = native.data(sizeof(value));
-        EXPECT_EQ(*static_cast<const std::uint32_t*>(mapped.data), value);
+        ASSERT_TRUE(output.wait(0));
+        std::uint32_t result = 0;
+        std::memcpy(&result, output.read(sizeof(result)).data(), sizeof(result));
+        EXPECT_EQ(result, value);
         EXPECT_FALSE(input.busy());
         EXPECT_NO_THROW(input.write({}));
     }

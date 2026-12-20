@@ -1,5 +1,6 @@
 #pragma once
 #include "command.hpp"
+#include <initializer_list>
 #include <memory>
 #include <span>
 #include <vector>
@@ -28,6 +29,8 @@ namespace VSL_NAMESPACE {
         ResourceUseState& operator=(const ResourceUseState&) = delete;
         bool busy() const;
         bool wait(std::uint64_t timeout = UINT64_MAX) const;
+        // 未送信の使用を先に検査し、全状態で一つのタイムアウトを共有する。空の世代は無視する。
+        static bool WaitAll(std::initializer_list<const ResourceUseState*> states, std::uint64_t timeout = UINT64_MAX);
         void require_idle() const;
         void check_available(const Completion& completion) const;
         void mark_used(Completion completion) const;
@@ -37,6 +40,8 @@ namespace VSL_NAMESPACE {
         std::shared_ptr<ResourceUseState> state;
         // Snapshot of the actual resource, excluding state and its Completions.
         std::shared_ptr<void> owner;
+        // 上位の論理資源など、寿命を延長せず使用を通知する追加の状態。
+        std::weak_ptr<ResourceUseState> observer{};
         void record(const CommandBuffer& buffer) const;
     };
 

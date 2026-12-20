@@ -89,7 +89,7 @@ namespace VSL_NAMESPACE::typed {
     template<typename Vertex>
     TypedVertexBufferView<Vertex> TypedVertexBufferView<Vertex>::FromBuffer(const BufferAccessor& source, size_t count, size_t byte_offset, ResourceUse use) {
         detail::validate_buffer_view(source, MemoryType::VERTEX_BUFFER, byte_offset, count, sizeof(Vertex), alignof(Vertex));
-        return TypedVertexBufferView(source.get_device(), source.backend(), byte_offset, count, std::move(use));
+        return TypedVertexBufferView(source.get_device(), source.backend(), byte_offset, count, detail::buffer_view_use(source.backend(), std::move(use)));
     }
 
     namespace detail {

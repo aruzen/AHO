@@ -165,7 +165,7 @@ namespace VSL_NAMESPACE::typed {
     TypedResourceBufferView<Payload_, kind> TypedResourceBufferView<Payload_, kind>::FromBuffer(const BufferAccessor& source, size_t count, size_t byte_offset, ResourceUse use) {
         constexpr auto usage = kind == graphic_resource::Type::UNIFORM_BUFFER ? MemoryType::UNIFORM_BUFFER : MemoryType::STORAGE_BUFFER;
         detail::validate_buffer_view(source, usage, byte_offset, count, sizeof(Payload), alignof(Payload));
-        return TypedResourceBufferView({source.backend(), {}, {}, count * sizeof(Payload), byte_offset, std::move(use)}, count);
+        return TypedResourceBufferView({source.backend(), {}, {}, count * sizeof(Payload), byte_offset, detail::buffer_view_use(source.backend(), std::move(use))}, count);
     }
     template<typename Payload_, graphic_resource::Type kind>
     TypedResourceBufferView<Payload_, kind> TypedResourceBufferView<Payload_, kind>::view(size_t first, size_t count) const {

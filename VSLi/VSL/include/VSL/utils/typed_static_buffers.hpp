@@ -2,86 +2,141 @@
 #include <VSL/utils/static_layout.hpp>
 #include <VSL/vulkan/_pimpls.hpp>
 
+#include <algorithm>
 #include <array>
 #include <limits>
 #include <memory>
-#include <new>
-#include <span>
+#include <stdexcept>
+#include <tuple>
 #include <utility>
 
 namespace VSL_NAMESPACE::lifetime::detail {
-    // 配置契約を引数型に含め、実体を一つでも作る前にリンク時の照合を必須にする。
-    class SlotOperations {
-        template<class, std::size_t>
-        friend class FixedBlock;
-        static void Initialize(storage::BufferLayout, impl::ResourceHeader& header, std::span<std::byte> bytes, std::span<const impl::BufferRequest> requests);
-        static impl::BufferImpl& Resolve(storage::BufferLayout, std::byte* address) noexcept;
-        static void Finalize(storage::BufferLayout, impl::ResourceHeader& header, std::span<std::byte> bytes) noexcept;
-    };
+    template<class... Slots>
+    class FixedBlock;
 
-    // 同じ型・同じ寿命の固定個数の実体。全ての構築が成功するまで外へ参照を渡さない。
-    template<class Layout, std::size_t count>
-    class FixedBlock {
-        static_assert(count > 0 && count <= std::numeric_limits<std::size_t>::max() / Layout::SIZE);
-        impl::ResourceHeader _header;
-        alignas(Layout::ALIGNMENT) std::byte _bytes[Layout::SIZE * count];
+    // Layout の版・寸法をリンク時にも照合する。完全型を扱う部分はライブラリ側で実体化する。
+    template<class Layout_, class Request_>
+    class SlotOperations {
+        template<class...>
+        friend class FixedBlock;
 
     public:
-        template<class Request>
-        FixedBlock(impl::ResourceHeader header, const std::array<Request, count>& requests);
+        using Layout = Layout_;
+        using Request = Request_;
+        using Impl = typename Layout::Impl;
+
+    private:
+        static void Initialize(impl::ResourceHeader& header, std::byte* address, const Request& request);
+        static Impl& Resolve(std::byte* address) noexcept;
+        static void Finalize(impl::ResourceHeader& header, std::byte* address) noexcept;
+    };
+
+    using BufferSlot = SlotOperations<storage::BufferLayout, impl::BufferRequest>;
+    using ImageSlot = SlotOperations<storage::ImageLayout, impl::ImageRequest>;
+    using SamplerSlot = SlotOperations<storage::SamplerLayout, impl::SamplerRequest>;
+
+    template<class... Slots>
+    struct FixedPlan {
+        static_assert(sizeof...(Slots) > 0);
+        static constexpr size_t COUNT = sizeof...(Slots);
+        static constexpr size_t ALIGNMENT = std::max({Slots::Layout::ALIGNMENT...});
+        static consteval auto Offsets();
+        // 最後の要素を領域の終端とする。計画は同じ型の全ブロックで共通。
+        static constexpr auto OFFSETS = Offsets();
+        static constexpr size_t SIZE = OFFSETS.back();
+    };
+
+    template<class... Slots>
+    class FixedBlock {
+        using Plan = FixedPlan<Slots...>;
+        template<size_t index>
+        using Slot = std::tuple_element_t<index, std::tuple<Slots...>>;
+        impl::ResourceHeader _header;
+        alignas(Plan::ALIGNMENT) std::byte _bytes[Plan::SIZE];
+
+        void finalize(size_t constructed) noexcept;
+
+    public:
+        FixedBlock(impl::ResourceHeader header, const typename Slots::Request&... requests);
         FixedBlock(const FixedBlock&) = delete;
         FixedBlock& operator=(const FixedBlock&) = delete;
-        ~FixedBlock();
+        ~FixedBlock() { finalize(Plan::COUNT); }
 
-        template<std::size_t index>
-        requires(index < count)
-        typename Layout::Impl& at() & noexcept;
+        template<size_t index>
+        requires(index < Plan::COUNT)
+        typename Slot<index>::Impl& at() & noexcept { return Slot<index>::Resolve(_bytes + Plan::OFFSETS[index]); }
         impl::ResourceHeader& header() & noexcept { return _header; }
     };
 
-    template<class Layout, std::size_t count>
-    template<class Request>
-    FixedBlock<Layout, count>::FixedBlock(impl::ResourceHeader header, const std::array<Request, count>& requests)
+    template<class... Slots>
+    consteval auto FixedPlan<Slots...>::Offsets() {
+        constexpr std::array<size_t, COUNT> sizes{Slots::Layout::SIZE...};
+        constexpr std::array<size_t, COUNT> alignments{Slots::Layout::ALIGNMENT...};
+        constexpr auto maximum = std::numeric_limits<size_t>::max();
+        std::array<size_t, COUNT + 1> result{};
+        size_t end = 0;
+        for (size_t i = 0; i < COUNT; ++i) {
+            const auto alignment = alignments[i];
+            if (!sizes[i] || !alignment || (alignment & (alignment - 1)))
+                throw "Invalid static slot layout";
+            const auto padding = (alignment - end % alignment) % alignment;
+            if (padding > maximum - end || sizes[i] > maximum - end - padding)
+                throw "Static block size overflow";
+            result[i] = end + padding;
+            end = result[i] + sizes[i];
+        }
+        result[COUNT] = end;
+        return result;
+    }
+
+    template<class... Slots>
+    FixedBlock<Slots...>::FixedBlock(impl::ResourceHeader header, const typename Slots::Request&... requests)
         : _header(std::move(header)) {
-        SlotOperations::Initialize(Layout{}, _header, _bytes, requests);
+        if (!_header.device || !_header.device->device)
+            throw std::invalid_argument("Resource arena requires a device");
+        size_t constructed = 0;
+        try {
+            // 失敗した slot は recipe 側で回収する。完成した先頭部分だけを逆順に戻す。
+            ((Slots::Initialize(_header, _bytes + Plan::OFFSETS[constructed], requests), ++constructed), ...);
+        } catch (...) {
+            finalize(constructed);
+            throw;
+        }
     }
 
-    template<class Layout, std::size_t count>
-    FixedBlock<Layout, count>::~FixedBlock() {
-        SlotOperations::Finalize(Layout{}, _header, _bytes);
-    }
-
-    template<class Layout, std::size_t count>
-    template<std::size_t index>
-    requires(index < count)
-    typename Layout::Impl& FixedBlock<Layout, count>::at() & noexcept {
-        // offset はコンパイル時に確定する。完全型が必要な参照の復元だけをライブラリに委ねる。
-        return SlotOperations::Resolve(Layout{}, _bytes + index * Layout::SIZE);
+    template<class... Slots>
+    void FixedBlock<Slots...>::finalize(size_t constructed) noexcept {
+        static constexpr std::array<void (*)(impl::ResourceHeader&, std::byte*) noexcept, Plan::COUNT> DESTROY{&Slots::Finalize...};
+        while (constructed) {
+            --constructed;
+            DESTROY[constructed](_header, _bytes + Plan::OFFSETS[constructed]);
+        }
     }
 } // namespace VSL_NAMESPACE::lifetime::detail
 
 namespace VSL_NAMESPACE::typed {
     namespace detail {
-        template<class Layout>
         struct StaticPlacement {
-            template<std::size_t count>
+            template<size_t>
+            using Slot = lifetime::detail::BufferSlot;
+
+            template<size_t count>
             static auto Place(const LogicalDeviceAccessor& device, const std::array<impl::BufferRequest, count>& requests);
         };
 
-        template<class Layout>
-        template<std::size_t count>
-        auto StaticPlacement<Layout>::Place(const LogicalDeviceAccessor& device, const std::array<impl::BufferRequest, count>& requests) {
+        template<size_t count>
+        auto StaticPlacement::Place(const LogicalDeviceAccessor& device, const std::array<impl::BufferRequest, count>& requests) {
             if constexpr (count == 0)
                 return std::array<impl::BufferRef, 0>{};
-            else {
-                auto block = std::make_shared<lifetime::detail::FixedBlock<Layout, count>>(impl::ResourceHeader{device.data_}, requests);
-                const std::shared_ptr<impl::ResourceHeader> owner(block, &block->header());
-                return [&]<std::size_t... indices>(std::index_sequence<indices...>) {
-                    return std::array{impl::BufferRef(block->template at<indices>(), owner)...};
+            else
+                return [&]<size_t... indices>(std::index_sequence<indices...>) {
+                    using Block = lifetime::detail::FixedBlock<Slot<indices>...>;
+                    auto block = std::make_shared<Block>(impl::ResourceHeader{device.data_}, requests[indices]...);
+                    const std::shared_ptr<impl::ResourceHeader> owner(block, &block->header());
+                    return std::array<impl::BufferRef, count>{impl::BufferRef(block->template at<indices>(), owner)...};
                 }(std::make_index_sequence<count>{});
-            }
         }
     } // namespace detail
 
-    using StaticBufferPlacement = detail::StaticPlacement<storage::BufferLayout>;
+    using StaticBufferPlacement = detail::StaticPlacement;
 } // namespace VSL_NAMESPACE::typed

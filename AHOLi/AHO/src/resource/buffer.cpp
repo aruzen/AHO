@@ -66,6 +66,32 @@ namespace AHO_NAMESPACE::resource {
             std::memmove(static_cast<std::byte*>(data()) + offset, bytes.data(), bytes.size());
     }
 
+    std::shared_ptr<VSL_NAMESPACE::ResourceUseState> detail::BufferState::physical() const {
+        return native ? native->backend().use_state() : nullptr;
+    }
+
+    bool detail::BufferState::busy() const {
+        const auto current = physical();
+        return logical.busy() || (current && current->busy());
+    }
+
+    bool detail::BufferState::wait(std::uint64_t timeout) const {
+        const auto current = physical();
+        return VSL_NAMESPACE::ResourceUseState::WaitAll({&logical, current.get()}, timeout);
+    }
+
+    void detail::BufferState::require_idle() const {
+        logical.require_idle();
+        if (const auto current = physical())
+            current->require_idle();
+    }
+
+    void detail::BufferState::check_available(const VSL_NAMESPACE::Completion& completion) const {
+        logical.check_available(completion);
+        if (const auto current = physical())
+            current->check_available(completion);
+    }
+
     std::size_t BufferBinding::size() const {
         return _state ? _state->size : 0;
     }
@@ -104,14 +130,15 @@ namespace AHO_NAMESPACE::resource {
     }
 
     void BufferBinding::mark_used(VSL_NAMESPACE::Completion completion) const {
-        if (!_state)
-            throw std::logic_error("Buffer binding is empty");
-        _state->check_available(completion);
-        _state->mark_used(std::move(completion));
+        check_available(completion);
+        if (const auto current = _state->physical())
+            current->mark_used(completion);
+        _state->logical.mark_used(std::move(completion));
     }
+
     VSL_NAMESPACE::ResourceUse BufferBinding::resource_use() const {
         if (!_state)
             throw std::logic_error("Buffer binding is empty");
-        return {_state, owner()};
+        return {_state->physical(), owner(), std::shared_ptr<VSL_NAMESPACE::ResourceUseState>(_state, &_state->logical)};
     }
 } // namespace AHO_NAMESPACE::resource

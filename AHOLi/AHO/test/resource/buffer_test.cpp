@@ -329,6 +329,25 @@ namespace {
         EXPECT_EQ(std::memcmp(custom.read(4).data(), payload.data(), 4), 0);
     }
 
+    TEST_F(GPUFriendlyBufferVulkanIntegrationTest, FailedAssignmentDoesNotPublishANewGeneration) {
+        struct ShortMapping {
+            vsl::LogicalDeviceAccessor device;
+            auto map(NativeHost& storage) { return storage.data(4); }
+            NativeHost reallocate(const NativeHost&, std::size_t size) { return NativeHost(device, size); }
+        };
+        auto custom = aho::resource::make_custom_buffer(NativeHost(device, 4), ShortMapping{device});
+        const std::array<std::byte, 4> original{std::byte{17}};
+        custom.write(original);
+        const auto binding = custom.binding();
+        const auto owner = binding.owner();
+        const std::array<std::byte, 8> replacement{};
+        EXPECT_THROW(custom.assign(replacement), std::out_of_range);
+        EXPECT_EQ(binding.owner(), owner);
+        EXPECT_EQ(binding.size(), original.size());
+        EXPECT_EQ(custom.capacity(), original.size());
+        EXPECT_EQ(custom.read(4).front(), original.front());
+    }
+
     TEST_F(GPUFriendlyBufferVulkanIntegrationTest, CustomizationContextOutlivesTheWrappedStorageDestructor) {
         struct ContextStorage : NativeHost {
             std::weak_ptr<int> context;

@@ -82,6 +82,8 @@ namespace {
         const auto view = UniformView::FromBuffer(uniform, 4, 8).view(1, 2);
         EXPECT_EQ(view.byte_offset(), 12u);
         EXPECT_EQ(view.size(), 2u);
+        EXPECT_EQ(view.descriptor().use.state, uniform.backend().use_state());
+        EXPECT_EQ(VertexView::FromBuffer(vertex, 1).resource_use().state, vertex.backend().use_state());
     }
 
     TEST_F(ResourceUseVulkanIntegrationTest, RetainedFrameMayOwnItsResourceUseStateWithoutACycle) {
@@ -177,6 +179,8 @@ namespace {
         phase << command;
         EXPECT_FALSE(old_use->busy());
         EXPECT_TRUE(new_use->busy());
+        EXPECT_FALSE(first.backend().use_state()->busy());
+        EXPECT_TRUE(second.backend().use_state()->busy());
         EXPECT_THROW(set.write<0>(old_view), std::logic_error);
         EXPECT_THROW(output.copy(std::span(&zero, 1)), std::logic_error);
         auto alias = set;
@@ -209,6 +213,7 @@ namespace {
             stream << batch;
             EXPECT_TRUE(first->busy());
             EXPECT_TRUE(second->busy());
+            EXPECT_TRUE(native.backend().use_state()->busy());
         }));
         EXPECT_FALSE(first->busy());
         EXPECT_FALSE(second->busy());

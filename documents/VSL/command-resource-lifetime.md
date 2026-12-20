@@ -1,6 +1,6 @@
-# コマンド記録後のリソース寿命
+# コマンドの作成から GPU 完了までのリソース寿命
 
-ComputePhase/DefaultPhaseの記録中は、VSL標準コマンドが使用する所有者をCompletionへ登録します。記録後に呼び出し側のラッパーを解放しても、GPU処理が終わるまでnativeオブジェクトを保持します。
+ComputePhase/DefaultPhase の記録中は、VSL 標準コマンドが使用する所有者を送信の Work へ登録します。記録後に呼び出し側のラッパーを解放しても、GPU 処理が終わるまで native オブジェクトを保持します。
 
 対象は頂点・index buffer、GRAPHICS/ComputePipeline、BindPipeline、descriptorとその更新済みリソース、PushConstantのlayout、画像barrier、画像とbufferの転送、RenderPassBeginのframebufferです。ImageReadbackの既存の保持も継続します。
 
@@ -9,9 +9,9 @@ vsl::Completion completion;
 {
     auto phase = manager.start_phase<vsl::ComputePhase>();
     {
-        auto vertices = make_vertices();
-        phase << vsl::command::BindVertexBuffer(vertices);
-        // 記録したbufferの所有権はPhase側にも残る。
+        auto bind = vsl::command::BindVertexBuffer(make_vertices());
+        // 一時 Buffer が破棄された後もコマンドが同じ世代を保持する。
+        phase << bind;
     }
     completion = phase.completion();
 }
@@ -20,7 +20,7 @@ completion.wait();
 
 所有者は送信のWorkが保持します。WorkはPhase・記録中のcontext・command ringの送信済みslotが所有し、それらがなくなった時点で回収されます。Completionは結果だけを保持し、Workや所有者を延命しません。`Completion::retain()`と`CommandBuffer::retain()`の保持はWorkの破棄まで残り、wait()/ready()だけでは解きません。slot再利用時は前のGPU送信を待ってから置き換えるため、継続描画でも保持が増え続けることはありません。キャンセルした記録の所有者は、Phaseの破棄で回収されます。
 
-CopyBufferのsourceとdestinationは、使用完了で回収する内部の保持へ移しました。status()/wait()・外部Fenceのwait/reset・`CommandManager::wait_idle()`・slot再利用・command ringの破棄でGPUの使用終了を確定した時点、またはキャンセルで記録を無効化した時点で解放します。同じcontrol blockを指す別のaliasは一度だけ保持します。device lostは使用終了として扱いますが、結果はCOMPLETEにせずCANCELLEDにします。投入の成否やfenceの観測が不明な場合は、確認できるまで保持を続け、そのslotのcommand bufferとfenceを再利用しません。
+`CopyBuffer` の転送元と転送先、頂点・index の bind は使用完了で回収する内部の保持を使います。status()/wait()・外部Fenceのwait/reset・`CommandManager::wait_idle()`・slot再利用・command ringの破棄でGPUの使用終了を確定した時点、またはキャンセルで記録を無効化した時点で解放します。同じcontrol blockを指す別のaliasは一度だけ保持します。device lostは使用終了として扱いますが、結果はCOMPLETEにせずCANCELLEDにします。投入の成否やfenceの観測が不明な場合は、確認できるまで保持を続け、そのslotのcommand bufferとfenceを再利用しません。
 
 `CommandManager::wait_idle()`は、呼び出したmanagerのcommand ringにある送信済みWorkを待機前に控え、全Workの結果を保存してから使用完了の保持を解放します。device lostでは例外を送出しつつ同様に回収し、結果はCANCELLEDにします。その他の待機エラーや、投入の成否を確認できないWorkは保持を続けます。対象は呼び出したmanagerのringと、Deviceへ預けたWorkです。他のmanagerのringや`make_exclusive_buffer()`で作ったringは対象外です。記録中のWorkと、旧互換の`Completion::retain()`・`CommandBuffer::retain()`の保持は、この呼び出しでは解放しません。
 
@@ -32,7 +32,13 @@ command ringの破棄時に使用の終了を確認できない送信は、nativ
 
 独自コマンドは`buffer.retain(owner)`をnative記録より先に呼んでください。Phaseを通さない手動記録ではretainは保持を追加しません。従来どおり呼び出し側でGPU完了まで所有してください。shared_ptrで渡したコマンド自体の保存は行いません。CommandManagerなどをコマンドが所有する場合の循環を避け、使用するリソースを明示的に保持します。
 
-BindVertexBuffer/BindIndexBuffer等が借用するラッパーはinvokeまで必要です。記録後のラッパー解放に対応する変更であり、invoke前の借用先解放には対応しません。descriptorのupdateやPoolの明示destroy、bufferの書き換えに必要なGPU同期は呼び出し側の責任です。
+## 頂点と index の bind
+
+`BindVertexBuffer` と `BindIndexBuffer` は構築時に、`BindVertexBuffer::add` は追加時に物理世代を取得します。その後に元の変数を破棄したり別の Buffer を代入したりしても、コマンドが参照する世代は変わりません。コマンドを保存している間は送信の完了後も再記録用の参照が残ります。
+
+記録時に `BindVertexBufferAt`・`BindIndexBufferAt` と同じ処理で物理世代へ使用を登録します。TypedBatch が同一の bind を省略しても、外部 owner と追加の使用状態をその都度登録します。使用中の世代への `Buffer::copy()` は拒否されます。取得済み mapping の直接操作や GPU 間の同期は引き続き呼び出し側が管理します。
+
+直接フィールドを使うコードは、`vertices.buffers[i]->backend()` を `vertices.buffers[i]` に、`index.buffer->backend()` を `index.source()` に、`index.offset` を `index.offset()` に変更してください。index のオフセット変更時はコマンドを作り直します。通常のコンストラクタの呼び方は変わりません。公開型の構造が変わるため再ビルドが必要です。
 
 BindVertexBufferの空一覧とBindGraphicResourceの空vectorは、nativeコマンドを記録せず、既存のbindingを保持します。個数0のnative bindはVulkanで許可されないため、空の場合は呼び出しを省略します。
 

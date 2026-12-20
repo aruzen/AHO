@@ -13,7 +13,11 @@ namespace VSL_NAMESPACE::storage {
     };
 
     using BufferLayout = ImplLayout<impl::BufferImpl, 1, @BUFFER_SIZE@, @BUFFER_ALIGNMENT@>;
+    using ImageLayout = ImplLayout<impl::ImageImpl, 1, @IMAGE_SIZE@, @IMAGE_ALIGNMENT@>;
+    using SamplerLayout = ImplLayout<impl::SamplerImpl, 1, @SAMPLER_SIZE@, @SAMPLER_ALIGNMENT@>;
 
     // 引数型に版と寸法を含め、異なるヘッダーとバイナリの組合せをリンク時に拒否する。
     void verify_layout(BufferLayout) noexcept;
+    void verify_layout(ImageLayout) noexcept;
+    void verify_layout(SamplerLayout) noexcept;
 } // namespace VSL_NAMESPACE::storage

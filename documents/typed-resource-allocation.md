@@ -57,7 +57,9 @@ Bundle resources(context.commands(), context.descriptor_manager(), sizes);
 
 共有分と各フレーム枠を別々に確保する。各ブロックの slot 数は、該当 scope の重複を除いた内部 Buffer の個数。外部入力は除き、0 個のときは確保しない。`RuntimeElements` は各 Buffer の容量だけを変える。フレーム枠の個数は実行時に決まる。
 
-固定配置では親 Device を保持する header と整列済みの実体領域を同じオブジェクトに置く。構築中に完成した先頭部分の長さだけを管理し、失敗時も最後の参照を解放するときも逆順で破棄する。実体を公開するときに `index * BufferLayout::SIZE` から各アドレスを決め、完全型を知る VSL 内で参照を復元する。更新・記録は解決済みの参照を使う。
+固定配置では親 Device を保持する header と整列済みの実体領域を同じオブジェクトに置く。`FixedPlan` が各 slot の寸法から整列済み offset と領域サイズをコンパイル時に計算する。`FixedBlock` は Buffer・Image・Sampler の混在に対応する。構築中に完成した先頭部分の長さだけを管理し、失敗時も最後の参照を解放するときも逆順で破棄する。実体の生成と破棄は通常配置と同じ Recipe を使う。
+
+現時点の bundle による内部資源の自動生成は Buffer が対象。画像の形式、サイズ、使用方法や Sampler の設定は descriptor の型だけでは決まらないため、既存の画像と Sampler は外部入力で接続する。
 
 この経路では slot ごとの破棄記録や配置表を確保しない。要求と参照の一時配列、各ラッパーが共有する所有権、descriptor、Vulkan デバイスメモリは残る。配置を切り替えても、コマンドによる保持や完了・取消の契約は共通。
 

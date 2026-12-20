@@ -18,6 +18,13 @@ namespace {
                                                    t::BufferAllocation<2, 3, t::RuntimeElements>,
                                                    t::BufferAllocation<5, 0, t::FixedElements<1>, t::ResourceScope::SHARED>>;
 #ifdef VSL_TEST_STATIC_BUFFERS
+    namespace fixed = vsl::lifetime::detail;
+    using MixedPlan = fixed::FixedPlan<fixed::BufferSlot, fixed::ImageSlot, fixed::SamplerSlot, fixed::BufferSlot>;
+    using MixedBlock = fixed::FixedBlock<fixed::BufferSlot, fixed::ImageSlot, fixed::SamplerSlot, fixed::BufferSlot>;
+    template<class Block>
+    concept BorrowFirst = requires(Block&& block) { std::forward<Block>(block).template at<0>(); };
+    static_assert(BorrowFirst<MixedBlock&> && !BorrowFirst<MixedBlock>);
+
     template<class Schema>
     using TestBundle = t::TypedResourceBundle<Schema, t::StaticBufferPlacement>;
 #else
@@ -153,6 +160,27 @@ namespace {
     constexpr vsl::impl::BufferRequest COPY_REQUEST{.size = 4,
                                                     .usage = vsl::MemoryType::TRANSFER_SOURCE | vsl::MemoryType::TRANSFER_DESTINATION,
                                                     .properties = vsl::MemoryProperty::HOST_VISIBLE};
+
+    TEST_F(TypedBundleVulkanIntegrationTest, MixedStaticBlockResolvesTypedOffsetsAndRollsBackInReverseOrder) {
+        const vsl::impl::ImageRequest image{.usage = vsl::ImageType::SAMPLED, .properties = vsl::MemoryProperty::DEVICE_LOCAL, .width = 1, .height = 1, .format = vk::Format::eR8G8B8A8Unorm};
+        const vsl::impl::SamplerRequest sampler{vsl::SamplingMode::NEAREST};
+        const auto owners = device.data_.use_count();
+        auto invalid = COPY_REQUEST;
+        invalid.size = 0;
+        EXPECT_THROW(MixedBlock({device.data_}, COPY_REQUEST, image, sampler, invalid), std::invalid_argument);
+        EXPECT_EQ(device.data_.use_count(), owners);
+        {
+            MixedBlock block({device.data_}, COPY_REQUEST, image, sampler, COPY_REQUEST);
+            const auto base = reinterpret_cast<std::uintptr_t>(&block.at<0>());
+            EXPECT_EQ(base % MixedPlan::ALIGNMENT, 0u);
+            EXPECT_EQ(reinterpret_cast<std::uintptr_t>(&block.at<1>()), base + MixedPlan::OFFSETS[1]);
+            EXPECT_EQ(reinterpret_cast<std::uintptr_t>(&block.at<2>()), base + MixedPlan::OFFSETS[2]);
+            EXPECT_EQ(reinterpret_cast<std::uintptr_t>(&block.at<3>()), base + MixedPlan::OFFSETS[3]);
+            EXPECT_TRUE(block.at<1>().view);
+            EXPECT_TRUE(block.at<2>().sampler);
+        }
+        EXPECT_EQ(device.data_.use_count(), owners);
+    }
 
     TEST_F(TypedBundleVulkanIntegrationTest, StaticSlotsAreContiguousAndSurviveUntilCompletionOrCancellation) {
         using Layout = vsl::storage::BufferLayout;

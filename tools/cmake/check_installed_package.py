@@ -58,17 +58,17 @@ def main():
         # インストールしたテスト用コピーだけの版・寸法を変え、リンク時に取り違えを検出する。
         header = relocated / 'include/vsl-layout/VSL/utils/static_layout.hpp'
         original_text = header.read_text()
-        declaration = re.search(r'ImplLayout<impl::BufferImpl, (\d+), (\d+), (\d+)>', original_text)
-        revision, size, alignment = map(int, declaration.groups())
         try:
-            for version, stride in ((revision + 1, size), (revision, size + alignment)):
-                changed = f'ImplLayout<impl::BufferImpl, {version}, {stride}, {alignment}>'
-                header.write_text(original_text.replace(declaration.group(), changed))
-                result = subprocess.run(['cmake', '--build', str(consumer), '--target', 'layout-consumer'],
-                                        capture_output=True, text=True)
-                # 明示的な照合を呼ばなくても、固定配置の生成入口そのものが不一致を拒否する。
-                if not result.returncode or 'SlotOperations' not in result.stdout + result.stderr:
-                    raise RuntimeError(f'配置の不一致をリンク時に拒否できませんでした\n{result.stdout}{result.stderr}')
+            for kind in ('Buffer', 'Image', 'Sampler'):
+                declaration = re.search(rf'ImplLayout<impl::{kind}Impl, (\d+), (\d+), (\d+)>', original_text)
+                revision, size, alignment = map(int, declaration.groups())
+                for version, stride in ((revision + 1, size), (revision, size + alignment)):
+                    changed = f'ImplLayout<impl::{kind}Impl, {version}, {stride}, {alignment}>'
+                    header.write_text(original_text.replace(declaration.group(), changed))
+                    result = subprocess.run(['cmake', '--build', str(consumer), '--target', 'layout-consumer'],
+                                            capture_output=True, text=True)
+                    if not result.returncode or 'SlotOperations' not in result.stdout + result.stderr:
+                        raise RuntimeError(f'{kind} の配置の不一致をリンク時に拒否できませんでした\n{result.stdout}{result.stderr}')
         finally:
             header.write_text(original_text)
     print(f'Relocated package verified: {work}')

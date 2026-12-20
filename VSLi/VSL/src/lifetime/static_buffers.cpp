@@ -1,40 +1,39 @@
 #include <VSL/utils/typed_static_buffers.hpp>
-#include <VSL/lifetime/placement.hpp>
+#include <VSL/lifetime/resource_placement.hpp>
 #include <VSL/operation/buffer_ops.hpp>
-
-#include <stdexcept>
+#include <VSL/operation/image_ops.hpp>
 
 namespace VSL_NAMESPACE::lifetime::detail {
-    impl::BufferImpl& SlotOperations::Resolve(storage::BufferLayout, std::byte* address) noexcept {
-        return *std::launder(reinterpret_cast<impl::BufferImpl*>(address));
+    // 型ごとの対応だけをここに置く。swapchain から借用する Image は生成要求が異なる。
+    template<class Request>
+    struct SlotRecipe;
+    template<>
+    struct SlotRecipe<impl::BufferRequest> : operation::BufferRecipe {};
+    template<>
+    struct SlotRecipe<impl::ImageRequest> : operation::ImageRecipe {};
+    template<>
+    struct SlotRecipe<impl::SamplerRequest> : operation::SamplerRecipe {};
+
+    template<class Layout, class Request>
+    void SlotOperations<Layout, Request>::Initialize(impl::ResourceHeader& header, std::byte* address, const Request& request) {
+        using R = SlotRecipe<Request>;
+        static_assert(ResourceRecipe<R> && std::same_as<Impl, typename R::Impl>);
+        static_assert(Layout::SIZE == sizeof(Impl) && Layout::ALIGNMENT == alignof(Impl));
+        R::Validate(request);
+        construct_with<Impl, R>(address, header.context(), request);
     }
 
-    void SlotOperations::Finalize(storage::BufferLayout layout, impl::ResourceHeader& header, std::span<std::byte> bytes) noexcept {
-        while (!bytes.empty()) {
-            auto* slot = bytes.last(sizeof(impl::BufferImpl)).data();
-            destroy_with<operation::BufferRecipe>(Resolve(layout, slot), header.context());
-            bytes = bytes.first(bytes.size() - sizeof(impl::BufferImpl));
-        }
+    template<class Layout, class Request>
+    auto SlotOperations<Layout, Request>::Resolve(std::byte* address) noexcept -> Impl& {
+        return *std::launder(reinterpret_cast<Impl*>(address));
     }
 
-    void SlotOperations::Initialize(storage::BufferLayout layout, impl::ResourceHeader& header, std::span<std::byte> bytes, std::span<const impl::BufferRequest> requests) {
-        if (!header.device || !header.device->device)
-            throw std::invalid_argument("Resource arena requires a device");
-        if (bytes.size() % sizeof(impl::BufferImpl) || bytes.size() / sizeof(impl::BufferImpl) != requests.size() ||
-            reinterpret_cast<std::uintptr_t>(bytes.data()) % alignof(impl::BufferImpl))
-            throw std::invalid_argument("Invalid static buffer storage");
-
-        std::size_t constructed_bytes = 0;
-        try {
-            for (const auto& request : requests) {
-                operation::BufferRecipe::Validate(request);
-                construct_with<impl::BufferImpl, operation::BufferRecipe>(bytes.data() + constructed_bytes, header.context(), request);
-                constructed_bytes += sizeof(impl::BufferImpl);
-            }
-        } catch (...) {
-            // 失敗した要素は construct_with が回収済み。先に完成した範囲だけを戻す。
-            Finalize(layout, header, bytes.first(constructed_bytes));
-            throw;
-        }
+    template<class Layout, class Request>
+    void SlotOperations<Layout, Request>::Finalize(impl::ResourceHeader& header, std::byte* address) noexcept {
+        destroy_with<SlotRecipe<Request>>(Resolve(address), header.context());
     }
+
+    template class SlotOperations<storage::BufferLayout, impl::BufferRequest>;
+    template class SlotOperations<storage::ImageLayout, impl::ImageRequest>;
+    template class SlotOperations<storage::SamplerLayout, impl::SamplerRequest>;
 } // namespace VSL_NAMESPACE::lifetime::detail

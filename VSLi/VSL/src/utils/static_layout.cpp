@@ -2,8 +2,7 @@
 #include <VSL/utils/static_layout.hpp>
 
 namespace VSL_NAMESPACE::storage {
-    static_assert(BufferLayout::SIZE == sizeof(impl::BufferImpl));
-    static_assert(BufferLayout::ALIGNMENT == alignof(impl::BufferImpl));
-
     void verify_layout(BufferLayout) noexcept {}
+    void verify_layout(ImageLayout) noexcept {}
+    void verify_layout(SamplerLayout) noexcept {}
 } // namespace VSL_NAMESPACE::storage

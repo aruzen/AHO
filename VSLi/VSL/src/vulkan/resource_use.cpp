@@ -1,4 +1,5 @@
 #include <VSL/vulkan/resource_use.hpp>
+#include <VSL/storage/buffer_impl.hpp>
 #include <VSL/vulkan/_pimpls.hpp>
 #include "submission.hpp"
 #include <algorithm>
@@ -75,22 +76,36 @@ namespace VSL_NAMESPACE {
             _uses.push_back(completion.data_);
     }
     void ResourceUse::record(const CommandBuffer& buffer) const {
-        const auto additional = observer.lock();
-        if (!state && !owner && !additional)
+        impl::record_buffer_use(buffer, {}, *this);
+    }
+    void impl::record_buffer_use(const CommandBuffer& buffer, std::span<const BufferRef> sources, const ResourceUse& extra) {
+        const auto additional = extra.observer.lock();
+        const bool tracked = extra.state || extra.owner || additional;
+        if (!tracked && sources.empty())
             return;
+        for (const auto& source : sources)
+            if (!source || !source.owner() || !buffer.data_ || !buffer.data_->command_pool ||
+                source.owner()->device != buffer.data_->command_pool.owner()->device)
+                throw std::invalid_argument("Buffer binding requires a buffer on the command device");
         const auto completion = buffer.completion();
+        if (!completion && !tracked)
+            return;
         if (!completion || completion.status() != Completion::Status::PENDING)
             throw std::logic_error("Tracked resources require a recording phase");
-        // 所有単位はGPUの使用が終わった時点で回収する。同じcontrol blockは一度だけ保持する。
-        if (owner) {
-            impl::CompletionRetention retention(buffer, 1);
-            retention.add(owner);
-            retention.commit();
+        CompletionRetention retention(buffer, sources.size() + (extra.owner ? 1 : 0));
+        for (const auto& source : sources) {
+            retention.add(source.owner());
+            // Typed の state や observer が同じ物理世代を指すときは下で一度だけ通知する。
+            auto& physical = source->use;
+            if (&physical != extra.state.get() && &physical != additional.get())
+                physical.mark_used(completion);
         }
-        if (state)
-            state->mark_used(completion);
-        if (additional && additional != state)
+        retention.add(extra.owner);
+        if (extra.state)
+            extra.state->mark_used(completion);
+        if (additional && additional != extra.state)
             additional->mark_used(completion);
+        retention.commit();
     }
     ResourceUseGroup::ResourceUseGroup(size_t bindings, std::shared_ptr<void> owner)
         : _owner(std::move(owner)), _bindings(bindings) {}

@@ -180,6 +180,51 @@ namespace {
 
 namespace {
     using CommandResourceVulkanIntegrationTest = vsl_test::VulkanIntegrationTest;
+    TEST_F(CommandResourceVulkanIntegrationTest, RepeatedVertexAndIndexBindingsShareOneCompletionOwner) {
+        using Shared = vsl::StagingBuffer<vsl::MemoryType::VERTEX_BUFFER | vsl::MemoryType::INDEX_BUFFER>;
+        auto manager = make_manager();
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        const auto commands = manager.get_buffer();
+        const auto work = commands.data_->recording_submission;
+        const auto before = work->completion_resources.size();
+        const auto legacy = work->resources.size();
+        std::weak_ptr<vsl::impl::ResourceHeader> owner;
+        {
+            Shared source(device, 16);
+            owner = source.backend().owner();
+            phase << vsl::command::BindVertexBuffer(source, source);
+            EXPECT_THROW(source.copy(7u), std::logic_error);
+            phase << vsl::command::BindIndexBuffer(source);
+            phase << vsl::command::BindVertexBufferAt(0, source)
+                  << vsl::command::BindIndexBufferAt(source, vsl::command::IndexType::UINT32);
+            EXPECT_EQ(work->completion_resources.size(), before + 1);
+            EXPECT_EQ(work->resources.size(), legacy);
+        }
+        ASSERT_FALSE(owner.expired());
+        ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        ASSERT_TRUE(phase.completion().wait());
+        EXPECT_TRUE(owner.expired());
+    }
+    TEST_F(CommandResourceVulkanIntegrationTest, SkippedIndexBindTracksBothPhysicalAndExternalUseUntilCancellation) {
+        auto manager = make_manager();
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        vsl::StagingBuffer<vsl::MemoryType::INDEX_BUFFER> indices(device, 16);
+        auto external = std::make_shared<vsl::ResourceUseState>();
+        std::weak_ptr<int> owner;
+        {
+            auto token = std::make_shared<int>(7);
+            owner = token;
+            vsl::command::BindIndexBufferAt command(indices, vsl::command::IndexType::UINT32, 0, {external, token});
+            command.track(manager.get_buffer());
+        }
+        EXPECT_FALSE(owner.expired());
+        EXPECT_TRUE(external->busy());
+        EXPECT_THROW(indices.copy(7u), std::logic_error);
+        phase.cancel();
+        EXPECT_TRUE(owner.expired());
+        EXPECT_FALSE(external->busy());
+        EXPECT_TRUE(indices.copy(7u));
+    }
     TEST_F(CommandResourceVulkanIntegrationTest, VertexBindingAddsAnOwnerToTheRecordingSubmission) {
         auto manager = make_manager();
         vsl::StagingBuffer<vsl::MemoryType::VERTEX_BUFFER> vertex(device, 32);
@@ -234,7 +279,7 @@ namespace {
 } // namespace
 
 namespace {
-    TEST_F(CommandResourceVulkanIntegrationTest, CancelledResultDoesNotKeepBuffersAliveAfterThePhaseIsDestroyed) {
+    TEST_F(CommandResourceVulkanIntegrationTest, CancellationReleasesVertexStorageEvenWhileThePhaseIsAlive) {
         auto manager = make_manager();
         std::weak_ptr<vsl::impl::ResourceHeader> weak;
         vsl::Completion cancelled;
@@ -248,8 +293,7 @@ namespace {
             }
             EXPECT_FALSE(weak.expired());
             phase.cancel();
-            // 互換入口の保持はWorkの寿命まで残り、取消してもPhaseが所有する間は解放しない。
-            EXPECT_FALSE(weak.expired());
+            EXPECT_TRUE(weak.expired());
         }
         // 結果だけでは送信のWorkと資源を延命しない。
         EXPECT_EQ(cancelled.status(), vsl::Completion::Status::CANCELLED);

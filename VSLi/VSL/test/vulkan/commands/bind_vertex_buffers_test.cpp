@@ -10,8 +10,8 @@ namespace {
         vsl::command::BindVertexBuffer binding(position);
         binding.add(color_buffer);
         ASSERT_EQ(binding.buffers.size(), 2u);
-        EXPECT_EQ(binding.buffers[0], &position);
-        EXPECT_EQ(binding.buffers[1], &color_buffer);
+        EXPECT_EQ(binding.buffers[0], position.backend());
+        EXPECT_EQ(binding.buffers[1], color_buffer.backend());
         ExpectTriangleColor(render([&](auto& stream) {
             stream << binding << vsl::command::Draw{3};
         }));
@@ -38,8 +38,8 @@ namespace {
         vsl::command::BindVertexBuffer copied(original);
         original.buffers.clear();
         ASSERT_EQ(copied.buffers.size(), 2u);
-        EXPECT_EQ(copied.buffers[0], &position);
-        EXPECT_EQ(copied.buffers[1], &color);
+        EXPECT_EQ(copied.buffers[0], position.backend());
+        EXPECT_EQ(copied.buffers[1], color.backend());
         vsl::command::BindVertexBuffer assigned;
         assigned = copied;
         auto moved = std::move(assigned);
@@ -49,15 +49,15 @@ namespace {
     }
 } // namespace
 
-TEST(BindVertexBufferTest, VariadicConstructionAcceptsOnlyMutableVertexBuffers) {
+TEST(BindVertexBufferTest, VariadicConstructionCapturesOnlyVertexBuffers) {
     using Command = vsl::command::BindVertexBuffer;
     using Vertex = vsl::StagingBuffer<vsl::MemoryType::VERTEX_BUFFER>;
     using Index = vsl::StagingBuffer<vsl::MemoryType::INDEX_BUFFER>;
     static_assert(std::is_constructible_v<Command, Vertex&>);
     static_assert(std::is_constructible_v<Command, Vertex&, Vertex&>);
-    static_assert(!std::is_constructible_v<Command, const Vertex&>);
+    static_assert(std::is_constructible_v<Command, const Vertex&>);
     static_assert(!std::is_constructible_v<Command, volatile Vertex&>);
-    static_assert(!std::is_constructible_v<Command, Vertex&&>);
+    static_assert(std::is_constructible_v<Command, Vertex&&>);
     static_assert(!std::is_constructible_v<Command, Index&>);
     static_assert(!std::is_constructible_v<Command, int&>);
     static_assert(!std::is_constructible_v<Command, vsl::BufferAccessor&>);
@@ -83,7 +83,7 @@ namespace {
         }));
     }
 
-    TEST_F(DrawResourceLifetimeVulkanIntegrationTest, DrawSurvivesDroppingBuffersAndPipelineBeforeSubmission) {
+    TEST_F(DrawResourceLifetimeVulkanIntegrationTest, DrawSurvivesDroppingBuffersBeforeRecordingAndPipelineBeforeSubmission) {
         configure_pipeline(true);
         std::weak_ptr<vsl::impl::ResourceHeader> weak_vertex, weak_color, weak_index;
         std::weak_ptr<vsl::impl::ResourceHeader> weak_pipeline = pipeline->data_.owner();
@@ -91,13 +91,18 @@ namespace {
             const std::array<float, 6> positions{-1, -1, 3, -1, -1, 3};
             const std::array<float, 9> colors{.25f, .5f, .75f, .25f, .5f, .75f, .25f, .5f, .75f};
             const std::array<std::uint32_t, 3> indices{0, 1, 2};
-            vsl::StagingBuffer<vsl::MemoryType::VERTEX_BUFFER> position(device, positions), color(device, colors);
-            vsl::StagingBuffer<vsl::MemoryType::INDEX_BUFFER> index(device, indices);
-            weak_vertex = position.backend().owner();
-            weak_color = color.backend().owner();
-            weak_index = index.backend().owner();
-            stream << vsl::command::BindVertexBuffer(position, color) << vsl::command::BindIndexBuffer(index)
-                   << vsl::command::DrawIndexed{3};
+            auto vertices = [&] {
+                vsl::StagingBuffer<vsl::MemoryType::VERTEX_BUFFER> position(device, positions), color(device, colors);
+                weak_vertex = position.backend().owner();
+                weak_color = color.backend().owner();
+                return vsl::command::BindVertexBuffer(position, color);
+            }();
+            vsl::command::BindIndexBuffer index(vsl::StagingBuffer<vsl::MemoryType::INDEX_BUFFER>(device, indices));
+            weak_index = index.source().owner();
+            ASSERT_FALSE(weak_vertex.expired());
+            ASSERT_FALSE(weak_color.expired());
+            ASSERT_FALSE(weak_index.expired());
+            stream << vertices << index << vsl::command::DrawIndexed{3};
             pipeline.reset();
             layout.reset();
         }));

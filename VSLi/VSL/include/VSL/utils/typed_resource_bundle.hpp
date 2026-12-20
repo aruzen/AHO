@@ -48,7 +48,7 @@ namespace VSL_NAMESPACE::typed {
         requires(!std::is_void_v<typename Schema::template Spec<set, binding>> &&
                  !Schema::template Spec<set, binding>::EXTERNAL && Schema::template Spec<set, binding>::SCOPE == ResourceScope::SHARED &&
                  element < Schema::template Binding<set, binding>::POINT.amount)
-        auto& buffer() { return std::get<Schema::Index(set, binding)>(_shared->resources).value()[element]; }
+        auto& buffer() { return detail::bundle_value<Schema, BindingKey{set, binding, element}>(_shared->resources); }
     };
 
     template<typename Schema, typename Placement>
@@ -98,7 +98,7 @@ namespace VSL_NAMESPACE::typed {
              !Schema::template Spec<set, binding>::EXTERNAL && element < Schema::template Binding<set, binding>::POINT.amount)
     const auto& TypedResourceFrame<Schema>::buffer() const {
         using Spec = typename Schema::template Spec<set, binding>;
-        return detail::bundle_values<Schema, Spec>(_resources, *_shared)[element];
+        return detail::bundle_value<Schema, BindingKey{set, binding, element}>(Spec::SCOPE == ResourceScope::PER_FRAME ? _resources : _shared->resources);
     }
     template<typename Schema>
     template<std::uint32_t set, std::uint32_t binding, size_t element>
@@ -106,7 +106,7 @@ namespace VSL_NAMESPACE::typed {
              !Schema::template Spec<set, binding>::EXTERNAL && Schema::template Spec<set, binding>::SCOPE == ResourceScope::PER_FRAME &&
              element < Schema::template Binding<set, binding>::POINT.amount)
     auto& TypedResourceFrame<Schema>::buffer() {
-        return std::get<Schema::Index(set, binding)>(_resources).value()[element];
+        return detail::bundle_value<Schema, BindingKey{set, binding, element}>(_resources);
     }
     template<typename Schema>
     template<typename Binding>

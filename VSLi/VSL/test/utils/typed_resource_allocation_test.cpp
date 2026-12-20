@@ -72,6 +72,26 @@ namespace {
         EXPECT_THROW(t::ResourceAllocationPlan<Huge>(1, huge), std::overflow_error);
     }
 
+    TEST(TypedAllocationPlanTest, RepeatedIdsReuseSlotsWithinEachFrameAndCheckRuntimeSizes) {
+        using Data = t::BufferResource<t::ResourceId{0}, t::RuntimeElements>;
+        using Inputs = t::ResourceSchema<t::DescriptorSet<0, t::UniformBinding<0, float, vsl::ShaderFlag::VERTEX, 2>,
+                                                          t::UniformBinding<1, float, vsl::ShaderFlag::VERTEX>>>;
+        using Plan = t::ResourceAllocationSchema<Inputs, t::BindBuffers<0, 0, Data, Data>, t::BindBuffers<0, 1, Data>>;
+        constexpr auto slot = Plan::Slot(Data::ID);
+        static_assert(slot == Plan::Slot(t::BindingKey{0, 0, 1}) && slot == Plan::Slot(t::BindingKey{0, 1}));
+        static_assert(slot.scope == t::ResourceScope::PER_FRAME && slot.index == 0);
+        EXPECT_THROW(Plan::Slot(t::ResourceId{1}), std::invalid_argument);
+        EXPECT_THROW(Plan::Slot(t::BindingKey{0, 0, 2}), std::invalid_argument);
+        t::ResourceAllocationSizes<Plan> sizes;
+        sizes.set<0, 0>(3).set<0, 1>(4);
+        EXPECT_THROW(t::ResourceAllocationPlan<Plan>(2, sizes), std::invalid_argument);
+        sizes.set<0, 1>(3);
+        const t::ResourceAllocationPlan<Plan> plan(2, sizes);
+        EXPECT_EQ(plan.totals().buffers, 2u);
+        EXPECT_EQ(plan.totals().descriptors, 6u);
+        EXPECT_EQ(plan.totals().payload_bytes, 24u);
+    }
+
     TEST(TypedAllocationPlanTest, EmptySchemasNeedNoNativeAllocations) {
         using Empty = t::ResourceAllocationSchema<t::ResourceSchema<>>;
         constexpr t::ResourceAllocationPlan<Empty> plan(3);

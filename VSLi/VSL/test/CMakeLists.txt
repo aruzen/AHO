@@ -176,8 +176,9 @@ if (VSL_TEST_SOURCES)
     add_library(vsl-frame-style-contract OBJECT EXCLUDE_FROM_ALL contracts/typed_frame_resources.cpp)
     target_compile_definitions(vsl-frame-style-contract PRIVATE VSL_TYPED_CASE=0)
     target_include_directories(vsl-frame-style-contract PRIVATE "$<TARGET_PROPERTY:vsl-test,INCLUDE_DIRECTORIES>")
-    set(typed_allocation_names Valid Missing Duplicate UnknownSet UnknownBinding ImageBuffer ZeroElements InvalidScope FixedRuntimeSize UnknownRuntimeSize InvalidElements)
-    foreach(case RANGE 0 10)
+    set(typed_allocation_names Valid Missing Duplicate UnknownSet UnknownBinding ImageBuffer ZeroElements InvalidScope FixedRuntimeSize UnknownRuntimeSize InvalidElements
+        ArrayIdCount AliasScope AliasElements AliasPayload AliasKind)
+    foreach(case RANGE 0 15)
         list(GET typed_allocation_names ${case} name)
         add_test(NAME "VSL.TypedAllocation.Compile.${name}" COMMAND "${CMAKE_COMMAND}"
             "-DTEST_ENVIRONMENT=${CMAKE_CURRENT_BINARY_DIR}/typed-environment-$<CONFIG>.cmake"

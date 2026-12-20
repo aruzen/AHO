@@ -23,7 +23,7 @@ find_package(VSL CONFIG REQUIRED COMPONENTS StaticLayout)
 target_link_libraries(application PRIVATE VSL::StaticLayout)
 ```
 
-`<VSL/utils/static_layout.hpp>` の `vsl::storage::BufferLayout` は、CPU 上の `BufferImpl` の `SIZE`、`ALIGNMENT` と配置契約の `REVISION` を提供します。Buffer のペイロードや Vulkan のデバイスメモリは含みません。公開ヘッダーから `BufferImpl` のメンバーへ直接アクセスしていたコードでは、`BufferAccessor` の `requested_size()` や `data()` などを使ってください。
+`<VSL/utils/static_layout.hpp>` の `vsl::storage::BufferLayout`、`ImageLayout`、`SamplerLayout` は、各 CPU 側 Impl の `SIZE`、`ALIGNMENT` と配置契約の `REVISION` を提供します。Buffer のペイロードや Vulkan のデバイスメモリは含みません。公開ヘッダーから `BufferImpl` のメンバーへ直接アクセスしていたコードでは、`BufferAccessor` の `requested_size()` や `data()` などを使ってください。
 
 VSL と同じターゲット設定でコンパイルしたオブジェクトから設定ごとに寸法を抽出し、製品側で実型と照合します。ターゲットの実行は不要です。異なる寸法が混在する場合や LTO 等で記録を抽出できない場合は生成を中断します。アーキテクチャごとにビルドし、既存の VSL アーカイブと同様に Debug と Release は別の prefix にインストールしてください。
 

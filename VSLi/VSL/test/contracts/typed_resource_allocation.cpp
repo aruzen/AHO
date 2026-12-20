@@ -44,5 +44,20 @@ namespace {
 #elif VSL_TYPED_CASE == 10
     using Invalid = t::BufferAllocation<2, 3, int>;
     static_assert(sizeof(Invalid) > 0);
+#elif VSL_TYPED_CASE == 11
+    using A = t::BufferResource<t::ResourceId{1}>;
+    using Invalid = t::ResourceAllocationSchema<Resources, t::BindBuffers<2, 3, A, A>>;
+    static_assert(sizeof(Invalid) > 0);
+#elif VSL_TYPED_CASE >= 12
+    using A = t::BufferResource<t::ResourceId{1}>;
+    using Shared = t::BufferResource<A::ID, t::FixedElements<1>, t::ResourceScope::SHARED>;
+    using Larger = t::BufferResource<A::ID, t::FixedElements<2>>;
+    using Other = std::conditional_t<VSL_TYPED_CASE == 12, Shared, std::conditional_t<VSL_TYPED_CASE == 13, Larger, A>>;
+    using Payload = std::conditional_t<VSL_TYPED_CASE == 14, std::uint32_t, float>;
+    using Second = std::conditional_t<VSL_TYPED_CASE == 15, t::StorageBinding<1, float, vsl::ShaderFlag::VERTEX>,
+                                      t::UniformBinding<1, Payload, vsl::ShaderFlag::VERTEX>>;
+    using Pair = t::ResourceSchema<t::DescriptorSet<0, t::UniformBinding<0, float, vsl::ShaderFlag::VERTEX>, Second>>;
+    using Invalid = t::ResourceAllocationSchema<Pair, t::BindBuffers<0, 0, A>, t::BindBuffers<0, 1, Other>>;
+    static_assert(sizeof(Invalid) > 0);
 #endif
 } // namespace

@@ -1,6 +1,10 @@
 #include <VSL/utils/typed_resource_bundle.hpp>
 #include <VSL/utils/typed_compute.hpp>
 #include "support/vulkan_fixture.hpp"
+#ifdef VSL_TEST_STATIC_BUFFERS
+#include <VSL/utils/typed_static_buffers.hpp>
+#include <VSL/vulkan/commands/copy_buffer.hpp>
+#endif
 
 namespace {
     namespace t = vsl::typed;
@@ -13,7 +17,16 @@ namespace {
                                                    t::BufferAllocation<2, 1, t::FixedElements<1>, t::ResourceScope::SHARED>,
                                                    t::BufferAllocation<2, 3, t::RuntimeElements>,
                                                    t::BufferAllocation<5, 0, t::FixedElements<1>, t::ResourceScope::SHARED>>;
-    using Bundle = t::TypedResourceBundle<Allocation>;
+#ifdef VSL_TEST_STATIC_BUFFERS
+    template<class Schema>
+    using TestBundle = t::TypedResourceBundle<Schema, t::StaticBufferPlacement>;
+#else
+    template<class Schema>
+    using TestBundle = t::TypedResourceBundle<Schema>;
+#endif
+    using Bundle = TestBundle<Allocation>;
+    static_assert(t::detail::bundle_slot_count<t::ResourceScope::PER_FRAME, Allocation>() == 2);
+    static_assert(t::detail::bundle_slot_count<t::ResourceScope::SHARED, Allocation>() == 3);
     class TypedBundleVulkanIntegrationTest : public vsl_test::VulkanIntegrationTest {
         bool validate_vulkan() const override { return true; }
     };
@@ -56,6 +69,17 @@ namespace {
         auto buffer = manager.get_buffer();
         vk::MemoryBarrier barrier{.srcAccessMask = vk::AccessFlagBits::eShaderWrite, .dstAccessMask = vk::AccessFlagBits::eHostRead};
         buffer.data_->command_buffers.at(slot).pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eHost, {}, barrier, {}, {});
+    }
+
+    TEST_F(TypedBundleVulkanIntegrationTest, MissingPlacementSlotsAreRejectedBeforeDescriptorAllocation) {
+        struct EmptyPlacement {
+            static auto Place(const vsl::LogicalDeviceAccessor&, std::span<const vsl::impl::BufferRequest>) { return std::array<vsl::impl::BufferRef, 0>{}; }
+        };
+        auto manager = make_manager();
+        CountingManager descriptors(device);
+        using Incomplete = t::TypedResourceBundle<Allocation, EmptyPlacement>;
+        EXPECT_THROW(Incomplete(manager, descriptors, sizes()), std::logic_error);
+        EXPECT_EQ(descriptors.allocations, 0u);
     }
 
     TEST_F(TypedBundleVulkanIntegrationTest, AllocationPlanMatchesRealSetsAndIndependentBufferOwners) {
@@ -124,6 +148,60 @@ namespace {
         EXPECT_NE(frames[0], frames[1]);
         EXPECT_EQ(shared[0], shared[1]);
     }
+
+#ifdef VSL_TEST_STATIC_BUFFERS
+    constexpr vsl::impl::BufferRequest COPY_REQUEST{.size = 4,
+                                                    .usage = vsl::MemoryType::TRANSFER_SOURCE | vsl::MemoryType::TRANSFER_DESTINATION,
+                                                    .properties = vsl::MemoryProperty::HOST_VISIBLE};
+
+    TEST_F(TypedBundleVulkanIntegrationTest, StaticSlotsAreContiguousAndSurviveUntilCompletionOrCancellation) {
+        using Layout = vsl::storage::BufferLayout;
+        auto manager = make_manager();
+        for (bool cancel : {true, false}) {
+            auto phase = manager.start_phase<vsl::ComputePhase>();
+            std::weak_ptr<vsl::impl::ResourceHeader> owner;
+            {
+                auto command = [&] {
+                    auto refs = t::StaticBufferPlacement::Place(device, std::array{COPY_REQUEST, COPY_REQUEST});
+                    owner = refs[0].owner();
+                    EXPECT_EQ(refs[0].owner(), refs[1].owner());
+                    const auto first = reinterpret_cast<std::uintptr_t>(refs[0].get());
+                    EXPECT_EQ(first % Layout::ALIGNMENT, 0u);
+                    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(refs[1].get()), first + Layout::SIZE);
+                    vsl::BufferAccessor source(refs[0]), destination(refs[1]);
+                    return vsl::command::CopyBuffer(&source, &destination, 4);
+                }();
+                ASSERT_FALSE(owner.expired());
+                phase << command;
+            }
+            ASSERT_FALSE(owner.expired());
+            if (cancel)
+                phase.cancel();
+            else {
+                auto completion = phase.completion();
+                ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+                EXPECT_FALSE(owner.expired());
+                ASSERT_TRUE(completion.wait());
+            }
+            EXPECT_TRUE(owner.expired());
+        }
+    }
+
+    TEST_F(TypedBundleVulkanIntegrationTest, StaticBlockRollsBackBothCompletedAndPartiallyInitializedSlots) {
+        const auto owners = device.data_.use_count();
+        auto requests = std::array{COPY_REQUEST, COPY_REQUEST};
+        requests[1].size = 0;
+        EXPECT_THROW(t::StaticBufferPlacement::Place(device, requests), std::invalid_argument);
+        EXPECT_EQ(device.data_.use_count(), owners);
+
+        // 2 個目の vkCreateBuffer 成功後に memory type の選択で失敗させる。
+        requests[1] = COPY_REQUEST;
+        requests[1].properties = vsl::MemoryProperty::HOST_VISIBLE | vsl::MemoryProperty::LAZILY_ALLOCATED;
+        EXPECT_THROW(t::StaticBufferPlacement::Place(device, requests), vsl::exceptions::RuntimeException);
+        EXPECT_EQ(device.data_.use_count(), owners);
+        EXPECT_NO_THROW(t::StaticBufferPlacement::Place(device, std::array{COPY_REQUEST, COPY_REQUEST}));
+    }
+#endif
 
     TEST_F(TypedBundleVulkanIntegrationTest, AutomaticallyConnectedSparseSetsAndArraysReachTheShaderAcrossSlotReuse) {
         auto manager = make_manager().independent(3);
@@ -202,7 +280,7 @@ namespace {
         using Limited = t::ResourceAllocationSchema<t::ResourceSchema<t::DescriptorSet<0, t::UniformBinding<0, std::uint32_t, vsl::ShaderFlag::COMPUTE>>>, t::BufferAllocation<0, 0, t::RuntimeElements>>;
         t::ResourceAllocationSizes<Limited> capacity;
         capacity.set<0, 0>(size_t(device.data_->parent_device->device.getProperties().limits.maxUniformBufferRange) / 4 + 1);
-        EXPECT_THROW((t::TypedResourceBundle<Limited>(manager, descriptors, capacity)), std::out_of_range);
+        EXPECT_THROW((TestBundle<Limited>(manager, descriptors, capacity)), std::out_of_range);
         EXPECT_EQ(descriptors.allocations, 0u);
         const auto identity = descriptors.data_;
         descriptors.data_.reset();
@@ -235,8 +313,8 @@ namespace {
             vsl::Image<vsl::ImageType::SAMPLED> second(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
             vsl::Sampler sampler(device, vsl::SamplingMode::NEAREST, vsl::EdgeMode::CLAMP_TO_EDGE);
             owner = second.data_.owner();
-            return t::TypedResourceBundle<External>(manager, descriptors,
-                                                    t::external_resource<1, 2>(std::array{t::TypedTexture(first, sampler), t::TypedTexture(second, sampler)}));
+            return TestBundle<External>(manager, descriptors,
+                                        t::external_resource<1, 2>(std::array{t::TypedTexture(first, sampler), t::TypedTexture(second, sampler)}));
         }();
         EXPECT_FALSE(owner.expired());
         EXPECT_EQ(bundle.plan().totals().buffers, 0u);
@@ -252,7 +330,7 @@ namespace {
         CountingManager descriptors(device);
         vsl::Image<vsl::ImageType::COLOR_ATTACHMENT> image(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
         vsl::Sampler sampler(device, vsl::SamplingMode::NEAREST, vsl::EdgeMode::CLAMP_TO_EDGE);
-        EXPECT_THROW((t::TypedResourceBundle<External>(manager, descriptors, t::external_resource<1, 2>(t::TypedTexture(image, sampler)))), std::invalid_argument);
+        EXPECT_THROW((TestBundle<External>(manager, descriptors, t::external_resource<1, 2>(t::TypedTexture(image, sampler)))), std::invalid_argument);
         for (const auto& record : descriptors.records)
             EXPECT_TRUE(record.expired());
     }

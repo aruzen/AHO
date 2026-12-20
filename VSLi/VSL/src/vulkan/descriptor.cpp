@@ -179,7 +179,7 @@ VSL_NAMESPACE::graphic_resource::Pool VSL_NAMESPACE::graphic_resource::Resource:
     return {data_->pool};
 }
 
-void VSL_NAMESPACE::graphic_resource::Resource::update(VSL_NAMESPACE::BufferAccessor* buffer, size_t binding, std::optional<Type> type,
+void VSL_NAMESPACE::graphic_resource::Resource::update(const VSL_NAMESPACE::BufferAccessor* buffer, size_t binding, std::optional<Type> type,
                                                        size_t offset, std::optional<size_t> size) {
     validate_resource(data_);
     if (!buffer || !buffer->backend() || buffer->backend().owner()->device != data_->pool->device)

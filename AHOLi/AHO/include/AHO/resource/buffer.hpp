@@ -59,7 +59,7 @@ namespace AHO_NAMESPACE::resource {
             VSL_NAMESPACE::ResourceUseState logical;
             VSL_NAMESPACE::LogicalDeviceAccessor device;
             std::weak_ptr<void> resource;
-            VSL_NAMESPACE::BufferAccessor* native = nullptr;
+            const VSL_NAMESPACE::BufferAccessor* native = nullptr;
             std::size_t size = 0;
             bool host_readable = false;
             std::shared_ptr<Buffer<BufferType::GPU_FRIENDLY>> staging;
@@ -88,7 +88,8 @@ namespace AHO_NAMESPACE::resource {
     public:
         std::size_t size() const;
         VSL_NAMESPACE::LogicalDeviceAccessor device() const;
-        VSL_NAMESPACE::BufferAccessor& native() const;
+        const VSL_NAMESPACE::BufferAccessor& native() const&;
+        const VSL_NAMESPACE::BufferAccessor& native() const&& = delete;
         std::shared_ptr<void> owner() const;
         bool host_readable() const;
         VSL_NAMESPACE::ResourceUse resource_use() const;
@@ -185,9 +186,9 @@ namespace AHO_NAMESPACE::resource {
 
             BufferBinding binding() const;
 
-            Storage& native();
-
-            const Storage& native() const;
+            // 現在世代の借用。再確保をまたぐ場合は値としてコピーする。
+            const Storage& native() const&;
+            const Storage& native() const&& = delete;
 
             auto map()
             requires mappable_storage<Storage, Customization>;
@@ -377,15 +378,7 @@ namespace AHO_NAMESPACE::resource {
         }
 
         template<typename Storage, typename Customization>
-        Storage& GPUBufferBase<Storage, Customization>::native() {
-            auto& r = resource();
-            if (!r.storage)
-                throw std::logic_error("Buffer has no storage");
-            return *r.storage;
-        }
-
-        template<typename Storage, typename Customization>
-        const Storage& GPUBufferBase<Storage, Customization>::native() const {
+        const Storage& GPUBufferBase<Storage, Customization>::native() const& {
             auto& r = resource();
             if (!r.storage)
                 throw std::logic_error("Buffer has no storage");

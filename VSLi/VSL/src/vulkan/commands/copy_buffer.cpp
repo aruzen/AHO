@@ -5,7 +5,7 @@
 #include <stdexcept>
 
 namespace VSL_NAMESPACE::command {
-    CopyBuffer::CopyBuffer(BufferAccessor* source, BufferAccessor* destination, std::size_t bytes,
+    CopyBuffer::CopyBuffer(const BufferAccessor* source, const BufferAccessor* destination, std::size_t bytes,
                            std::size_t source_offset, std::size_t destination_offset, bool host_read)
         : _source(source ? source->backend() : impl::BufferRef{}),
           _destination(destination ? destination->backend() : impl::BufferRef{}),

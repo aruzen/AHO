@@ -287,7 +287,7 @@ namespace VSL_NAMESPACE {
         // マップはストレージと共有する。holderの破棄ではunmapしない。
         struct LocalBufferHolder {
             // 元のハンドルを指す互換用の非所有参照。内部の寿命管理には使用しない。
-            BufferAccessor* parent;
+            const BufferAccessor* parent;
             std::size_t size, offset;
             void* data;
 
@@ -379,6 +379,10 @@ namespace VSL_NAMESPACE {
         static LocalBufferHolder
         GetData(VSL_NAMESPACE::BufferAccessor* data, std::optional<size_t> size, size_t offset, MemoryType mem_type,
                 MemoryProperty mem_property, SharingMode sharing_mode);
+
+    protected:
+        // checked copy は map と invalidate の前に物理世代の使用を検査する。
+        LocalBufferHolder map_for_copy();
 
     private:
         impl::BufferRef _storage;

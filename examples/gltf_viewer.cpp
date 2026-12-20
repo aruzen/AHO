@@ -454,7 +454,11 @@ namespace {
                 for (auto& mesh : meshes) {
                     mesh.update_joints(model, pose, phase.frame_slot);
                     Transform transform{pose.world_matrices[mesh.node], camera.projection(targets->width, targets->height)};
-                    stream << cmd::PushConstant(*layout, vsl::ShaderFlag::VERTEX, transform) << cmd::BindGraphicResource(mesh.resources.at(phase.frame_slot), gfx::BindingDestination::GRAPHICS, *pipeline) << cmd::BindVertexBuffer(mesh.vertices.native()) << cmd::BindIndexBuffer(mesh.indices.native()) << cmd::DrawIndexed(mesh.count);
+                    stream << cmd::PushConstant(*layout, vsl::ShaderFlag::VERTEX, transform)
+                           << cmd::BindGraphicResource(mesh.resources.at(phase.frame_slot), gfx::BindingDestination::GRAPHICS, *pipeline)
+                           << cmd::BindVertexBufferAt(0, mesh.vertices.native(), 0, mesh.vertices.binding().resource_use())
+                           << cmd::BindIndexBufferAt(mesh.indices.native(), cmd::IndexType::UINT32, 0, mesh.indices.binding().resource_use())
+                           << cmd::DrawIndexed(mesh.count);
                 }
                 if (capture && !screenshot.capture(phase))
                     throw std::runtime_error("Screenshot is busy");

@@ -79,11 +79,11 @@ namespace {
     }
 } // namespace
 
-VSL_NAMESPACE::command::CopyBufferToImage::CopyBufferToImage(VSL_NAMESPACE::ImageAccessor image, VSL_NAMESPACE::BufferAccessor* buffer,
+VSL_NAMESPACE::command::CopyBufferToImage::CopyBufferToImage(VSL_NAMESPACE::ImageAccessor image, const VSL_NAMESPACE::BufferAccessor* buffer,
                                                              VSL_NAMESPACE::ImageLayout layout)
     : CopyBufferToImage(std::move(image), buffer, layout, {}, 0) {}
 
-VSL_NAMESPACE::command::CopyBufferToImage::CopyBufferToImage(ImageAccessor image, BufferAccessor* buffer,
+VSL_NAMESPACE::command::CopyBufferToImage::CopyBufferToImage(ImageAccessor image, const BufferAccessor* buffer,
                                                              ImageLayout layout, ImageRegion region, std::size_t offset)
     : layout(layout), image(std::move(image)), buffer(buffer), region(region), offset(offset),
       _source(buffer ? buffer->backend() : impl::BufferRef{}) {}
@@ -99,7 +99,7 @@ void VSL_NAMESPACE::command::CopyBufferToImage::invoke(
     record_upload(image, _source, layout, info, offset, buffer);
 }
 
-VSL_NAMESPACE::command::CopyBufferToArrayImage::CopyBufferToArrayImage(VSL_NAMESPACE::ImageAccessor image, VSL_NAMESPACE::BufferAccessor* buffer,
+VSL_NAMESPACE::command::CopyBufferToArrayImage::CopyBufferToArrayImage(VSL_NAMESPACE::ImageAccessor image, const VSL_NAMESPACE::BufferAccessor* buffer,
                                                                        VSL_NAMESPACE::ImageLayout layout, std::uint32_t target_idx)
     : image(std::move(image)), buffer(buffer), layout(layout), target_idx(target_idx), _source(buffer ? buffer->backend() : impl::BufferRef{}) {}
 

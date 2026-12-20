@@ -100,6 +100,8 @@ namespace VSL_NAMESPACE {
     void ResourceUseGroup::replace(size_t binding, std::vector<ResourceUse> resources) {
         require_idle();
         _bindings.at(binding) = std::move(resources);
+        // 公開後に別の参照から書き換えられた set は、最新の binding を使う通常経路に戻す。
+        _fixed.reset();
     }
     void ResourceUseGroup::record(const CommandBuffer& buffer) const {
         const auto completion = buffer.completion();
@@ -108,6 +110,18 @@ namespace VSL_NAMESPACE {
         if (_owner)
             completion.retain(_owner);
         _state.mark_used(completion);
+        if (_fixed) {
+            impl::CompletionRetention retention(buffer, _fixed->blocks.size());
+            for (const auto& block : _fixed->blocks) {
+                retention.add(block.owner);
+                block.mark(block.owner.get(), completion);
+            }
+            retention.commit();
+            for (const auto index : _fixed->external)
+                for (const auto& resource : _bindings[index])
+                    resource.record(buffer);
+            return;
+        }
         for (const auto& binding : _bindings)
             for (const auto& resource : binding)
                 resource.record(buffer);

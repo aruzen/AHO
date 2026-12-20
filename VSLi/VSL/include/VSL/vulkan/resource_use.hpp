@@ -6,6 +6,9 @@
 #include <vector>
 
 namespace VSL_NAMESPACE {
+    namespace typed::detail {
+        struct StaticPlacement;
+    }
     // Observes the terminal result without keeping the submission or its retained frame alive.
     class CompletionObservation {
         std::weak_ptr<impl::SubmissionImpl> _submission;
@@ -47,14 +50,25 @@ namespace VSL_NAMESPACE {
 
     // Descriptor bindings are read at recording time, including updates made after bind_resources().
     class ResourceUseGroup {
+        friend struct typed::detail::StaticPlacement;
+        struct BlockUse {
+            std::shared_ptr<void> owner;
+            void (*mark)(void*, const Completion&);
+        };
+        struct FixedRecording {
+            std::vector<BlockUse> blocks;
+            std::vector<size_t> external;
+        };
         ResourceUseState _state;
         std::shared_ptr<void> _owner;
         std::vector<std::vector<ResourceUse>> _bindings;
+        std::unique_ptr<const FixedRecording> _fixed;
 
     public:
         explicit ResourceUseGroup(size_t bindings, std::shared_ptr<void> owner = {});
         void require_idle() const;
         void replace(size_t binding, std::vector<ResourceUse> resources);
         void record(const CommandBuffer& buffer) const;
+        size_t fixed_block_count() const noexcept { return _fixed ? _fixed->blocks.size() : 0; }
     };
 } // namespace VSL_NAMESPACE

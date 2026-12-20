@@ -1,5 +1,6 @@
 #pragma once
 #include <VSL/utils/static_layout.hpp>
+#include <VSL/utils/typed_resource_bundle_detail.hpp>
 #include <VSL/vulkan/_pimpls.hpp>
 
 #include <algorithm>
@@ -117,15 +118,37 @@ namespace VSL_NAMESPACE::lifetime::detail {
 namespace VSL_NAMESPACE::typed {
     namespace detail {
         struct StaticPlacement {
+        private:
+            template<ResourceScope scope, typename Placement, typename Schema, typename Inputs>
+            friend auto make_bundle_storage(LogicalDeviceAccessor, const ResourceAllocationPlan<Schema>&, const Inputs&);
+            template<typename Schema, typename Set, typename Placement>
+            friend void connect_bundle_set(TypedDescriptorSet<typename Set::Layout>&, const BundleStorageType<Schema>&, const BundleSharedState<Schema>&);
             template<size_t>
             using Slot = lifetime::detail::BufferSlot;
+            static void Mark(impl::BufferImpl& buffer, const Completion& completion);
+            template<auto used, size_t... indices>
+            static auto Marker(std::index_sequence<indices...>);
+            template<class Schema, class Set, ResourceScope scope>
+            static void ConnectBlock(ResourceUseGroup::FixedRecording& recording, const BufferBlock& block);
 
+            template<size_t count>
+            static auto PlaceBundle(const LogicalDeviceAccessor& device, const std::array<impl::BufferRequest, count>& requests, BufferBlock& storage);
+            template<class Schema, class Set>
+            static void Connect(ResourceUseGroup& use, const BufferBlock& frame, const BufferBlock& shared);
+
+        public:
             template<size_t count>
             static auto Place(const LogicalDeviceAccessor& device, const std::array<impl::BufferRequest, count>& requests);
         };
 
         template<size_t count>
         auto StaticPlacement::Place(const LogicalDeviceAccessor& device, const std::array<impl::BufferRequest, count>& requests) {
+            BufferBlock storage;
+            return PlaceBundle(device, requests, storage);
+        }
+
+        template<size_t count>
+        auto StaticPlacement::PlaceBundle(const LogicalDeviceAccessor& device, const std::array<impl::BufferRequest, count>& requests, BufferBlock& storage) {
             if constexpr (count == 0)
                 return std::array<impl::BufferRef, 0>{};
             else
@@ -133,8 +156,51 @@ namespace VSL_NAMESPACE::typed {
                     using Block = lifetime::detail::FixedBlock<Slot<indices>...>;
                     auto block = std::make_shared<Block>(impl::ResourceHeader{device.data_}, requests[indices]...);
                     const std::shared_ptr<impl::ResourceHeader> owner(block, &block->header());
+                    storage._owner = block;
+                    storage._count = count;
                     return std::array<impl::BufferRef, count>{impl::BufferRef(block->template at<indices>(), owner)...};
                 }(std::make_index_sequence<count>{});
+        }
+
+        template<auto used, size_t... indices>
+        auto StaticPlacement::Marker(std::index_sequence<indices...>) {
+            using Block = lifetime::detail::FixedBlock<Slot<indices>...>;
+            return [](void* owner, const Completion& completion) {
+                auto& source = *static_cast<Block*>(owner);
+                // at<I> は検証済みブロックの基点と定数 offset から借用する。
+                ((used[indices] ? Mark(source.template at<indices>(), completion) : void()), ...);
+            };
+        }
+
+        template<class Schema, class Set, ResourceScope scope>
+        void StaticPlacement::ConnectBlock(ResourceUseGroup::FixedRecording& recording, const BufferBlock& block) {
+            static constexpr auto COUNT = scope == ResourceScope::SHARED ? Schema::PLACEMENT.shared : Schema::PLACEMENT.per_frame;
+            // set 内の複数の接続先が同じ物理世代を指しても、一度だけ登録する。
+            static constexpr auto USED = [] {
+                std::array<bool, COUNT> result{};
+                for (const auto& connection : Schema::PLACEMENT.connections)
+                    if (connection.key.set == Set::SET && connection.slot.scope == scope)
+                        result[connection.slot.index] = true;
+                return result;
+            }();
+            if constexpr (std::ranges::count(USED, true) != 0) {
+                if (!block._owner || block._count != COUNT)
+                    throw std::logic_error("Static bundle block does not match its schema");
+                recording.blocks.push_back({block._owner, Marker<USED>(std::make_index_sequence<COUNT>{})});
+            }
+        }
+
+        template<class Schema, class Set>
+        void StaticPlacement::Connect(ResourceUseGroup& use, const BufferBlock& frame, const BufferBlock& shared) {
+            auto recording = std::make_unique<ResourceUseGroup::FixedRecording>();
+            ConnectBlock<Schema, Set, ResourceScope::SHARED>(*recording, shared);
+            ConnectBlock<Schema, Set, ResourceScope::PER_FRAME>(*recording, frame);
+            if (recording->blocks.empty())
+                return;
+            for (const auto& entry : Schema::ENTRIES)
+                if (entry.set == Set::SET && entry.external)
+                    recording->external.push_back(Set::Layout::BindingIndex(entry.binding));
+            use._fixed = std::move(recording);
         }
     } // namespace detail
 

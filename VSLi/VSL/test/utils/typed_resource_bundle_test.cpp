@@ -182,6 +182,108 @@ namespace {
         EXPECT_EQ(device.data_.use_count(), owners);
     }
 
+    TEST_F(TypedBundleVulkanIntegrationTest, StaticRecordingRetainsEachBlockOnceAndMarksOnlyBoundSlots) {
+        auto manager = make_manager().independent(1);
+        CountingManager descriptors(device);
+        Bundle bundle(manager, descriptors, sizes());
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        const auto& frame = bundle.get(phase);
+        const auto& local = frame.buffer<2, 0>().backend().backend();
+        const auto& bias = frame.buffer<2, 1>().backend().backend();
+        const auto& storage = frame.buffer<2, 3>().backend().backend();
+        const auto& first = frame.buffer<5, 0, 0>().backend().backend();
+        const auto& second = frame.buffer<5, 0, 1>().backend().backend();
+        auto commands = manager.get_buffer();
+        const auto work = commands.data_->recording_submission;
+        const auto& retained = work->completion_resources;
+        const auto before = retained.size();
+        const auto& mixed = frame.set<2>().resource_use();
+        ASSERT_EQ(mixed->fixed_block_count(), 2u);
+        mixed->record(commands);
+        EXPECT_TRUE(local.use_state()->busy());
+        EXPECT_TRUE(storage.use_state()->busy());
+        EXPECT_TRUE(bias.use_state()->busy());
+        EXPECT_FALSE(first.use_state()->busy());
+        EXPECT_FALSE(second.use_state()->busy());
+        EXPECT_EQ(retained.size(), before + 2);
+        ASSERT_EQ(frame.set<5>().resource_use()->fixed_block_count(), 1u);
+        frame.set<5>().resource_use()->record(commands);
+        EXPECT_TRUE(first.use_state()->busy());
+        EXPECT_TRUE(second.use_state()->busy());
+        EXPECT_EQ(retained.size(), before + 2);
+        phase.cancel();
+        EXPECT_TRUE(retained.empty());
+        EXPECT_FALSE(first.use_state()->busy());
+        EXPECT_FALSE(local.use_state()->busy());
+    }
+
+    TEST_F(TypedBundleVulkanIntegrationTest, RewritingACopiedSetDiscardsTheStaticRecordingPlan) {
+        auto manager = make_manager().independent(1);
+        CountingManager descriptors(device);
+        Bundle bundle(manager, descriptors, sizes());
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        const auto& frame = bundle.get(phase);
+        auto alias = frame.set<2>();
+        const auto& group = frame.set<2>().resource_use();
+        ASSERT_EQ(group->fixed_block_count(), 2u);
+        t::TypedUniformBuffer<std::uint32_t> replacement(device, 19u);
+        alias.write<0>(replacement);
+        EXPECT_EQ(group->fixed_block_count(), 0u);
+        group->record(manager.get_buffer());
+        EXPECT_TRUE(replacement.backend().backend().use_state()->busy());
+        EXPECT_FALSE((frame.buffer<2, 0>().backend().backend().use_state()->busy()));
+        EXPECT_TRUE((frame.buffer<2, 1>().backend().backend().use_state()->busy()));
+        EXPECT_THROW(alias.write<0>(replacement), std::logic_error);
+        phase.cancel();
+        EXPECT_FALSE(replacement.backend().backend().use_state()->busy());
+    }
+
+    TEST_F(TypedBundleVulkanIntegrationTest, StaticSetStillObservesExternalUpdates) {
+        using Mixed = t::ResourceAllocationSchema<Resources, t::ExternalAllocation<2, 0>, t::BufferAllocation<2, 1>,
+                                                  t::BufferAllocation<2, 3>, t::BufferAllocation<5, 0>>;
+        auto manager = make_manager().independent(1);
+        CountingManager descriptors(device);
+        t::TypedUniformBuffer<std::uint32_t> input(device, 7u);
+        TestBundle<Mixed> bundle(manager, descriptors, t::external_resource<2, 0>(input));
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        const auto& frame = bundle.get(phase);
+        const auto& group = frame.set<2>().resource_use();
+        ASSERT_EQ(group->fixed_block_count(), 1u);
+        group->record(manager.get_buffer());
+        EXPECT_TRUE(input.backend().backend().use_state()->busy());
+        EXPECT_TRUE((frame.buffer<2, 1>().backend().backend().use_state()->busy()));
+        EXPECT_FALSE((frame.buffer<5, 0>().backend().backend().use_state()->busy()));
+        phase.cancel();
+        EXPECT_FALSE(input.backend().backend().use_state()->busy());
+    }
+
+    TEST_F(TypedBundleVulkanIntegrationTest, CopiesBetweenDirectAndStaticStorageUseOneOwnerPerBlock) {
+        using Direct = vsl::Buffer<COPY_REQUEST.usage, COPY_REQUEST.properties>;
+        Direct input(device, 4), output(device, 4);
+        const std::uint32_t expected = 1234;
+        input.data().write(std::as_bytes(std::span(&expected, 1)));
+        auto manager = make_manager();
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        const auto work = manager.get_buffer().data_->recording_submission;
+        const auto before = work->completion_resources.size();
+        std::weak_ptr<void> block;
+        {
+            auto refs = t::StaticBufferPlacement::Place(device, std::array{COPY_REQUEST, COPY_REQUEST});
+            block = refs[0].owner();
+            vsl::BufferAccessor first(refs[0]), second(refs[1]);
+            phase << vsl::command::CopyBuffer(&input, &first, 4)
+                  << vsl::command::CopyBuffer(&first, &second, 4)
+                  << vsl::command::CopyBuffer(&second, &output, 4, 0, 0, true);
+        }
+        EXPECT_EQ(work->completion_resources.size(), before + 3);
+        EXPECT_FALSE(block.expired());
+        ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        ASSERT_TRUE(phase.completion().wait());
+        EXPECT_TRUE(block.expired());
+        auto mapped = output.data();
+        EXPECT_EQ(*static_cast<const std::uint32_t*>(mapped.data), expected);
+    }
+
     TEST_F(TypedBundleVulkanIntegrationTest, StaticSlotsAreContiguousAndSurviveUntilCompletionOrCancellation) {
         using Layout = vsl::storage::BufferLayout;
         auto manager = make_manager();

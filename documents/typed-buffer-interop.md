@@ -17,7 +17,22 @@
 - `busy()`、CPU 更新と別 phase の検査は現在の物理状態と論理状態の両方を見る。`wait(timeout)` はいずれかに未送信の記録があれば直ちに false を返し、送信済みの待機には合計で一つの時間枠を使う。
 - 容量を増やすときは Device、容量、候補の使用状態を検査し、map と初期データの書き込みに成功してから公開する。候補の作成に失敗しても既存の所有者・容量・論理長は変えない。外部の再確保処理は旧領域を破壊せずに候補を返すこと。
 
-判定は単一スレッドでの API 呼び出し時に行う。取得済みの `read()` の span、mapping や native handle を介した直接アクセスの期間は保護しない。GPU 間の可視性やバリアは引き続き呼び出し側が管理する。
+## native() の借用とコピー
+
+AHO の Buffer と BufferBinding は左辺値からだけ `native()` を呼べる。返る const 参照は次の再確保や所有者の破棄まで有効。AHO が保持する Storage だけを代入で入れ替えると、使用検査の対象と書き込み先の mapping が別の世代を指すため、代入をコンパイル時に拒否する。標準の mapping の `parent` も const を指す非所有ポインタとした。
+
+```cpp
+auto binding = buffer.binding();
+auto snapshot = buffer.native();             // 標準 VSL Buffer の値コピーで旧世代を保持
+buffer.reserve(buffer.capacity() + 64);
+const auto& current = binding.native();       // 再確保後の世代を借用
+```
+
+通常の更新は `buffer.write(...)` や `buffer.assign(...)` を使う。別の VSL Buffer を取り込む場合は `make_custom_buffer(storage)` で新しい論理 Buffer を作る。頂点・インデックスの記録には [glTF ビューア](../examples/gltf_viewer.cpp) のように `BindVertexBufferAt`・`BindIndexBufferAt` に `native()` と `binding().resource_use()` を渡せる。転送コマンドと descriptor 更新のシグネチャも変わったため利用側を再ビルドする。
+
+VSL の `Buffer::copy` と `BufferAccessor::copy` は対象の物理世代が使用中なら map・invalidate の前に `std::logic_error` を送出する。値とポインタの両方、HOST_COHERENT を含む。すべての記録の取消または使用完了後にコピーを再開できる。VSL 側の値コピーが参照するのはその世代の状態だけで、AHO の論理状態に基づく更新制約は AHO の API で検査する。
+
+判定は単一スレッドでの API 呼び出し時に行う。`uncheck_copy`、取得済みの `read()` の span、mapping や native handle を介した直接アクセスは呼び出し側で同期する。GPU 間の可視性やバリアも引き続き呼び出し側が管理する。
 
 ## 初期実装の経緯
 

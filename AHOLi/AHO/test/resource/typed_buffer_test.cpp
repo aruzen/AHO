@@ -14,6 +14,13 @@ namespace {
     namespace t = vsl::typed;
     using Host = r::Buffer<r::BufferType::GPU_FRIENDLY>;
     using Device = r::Buffer<r::BufferType::ON_GPU>;
+    template<class Source>
+    concept CanBorrowNative = requires(Source&& source) { std::forward<Source>(source).native(); };
+    static_assert(CanBorrowNative<Host&> && !CanBorrowNative<Host>);
+    static_assert(CanBorrowNative<r::BufferBinding&> && !CanBorrowNative<r::BufferBinding>);
+    static_assert(!std::is_assignable_v<decltype(std::declval<Host&>().native()), decltype(std::declval<Host&>().native())>);
+    static_assert(!std::is_assignable_v<decltype(std::declval<r::BufferBinding&>().native()), vsl::BufferAccessor>);
+    static_assert(!std::is_assignable_v<decltype(*std::declval<Host&>().map().parent), vsl::BufferAccessor>);
     class TypedAHOBufferVulkanIntegrationTest : public vsl_test::RenderVulkanIntegrationTest {
         bool validate_vulkan() const override { return true; }
     };
@@ -84,6 +91,35 @@ namespace {
         concurrent.cancel();
     }
 
+    TEST_F(TypedAHOBufferVulkanIntegrationTest, TypedRecordingBlocksNativeAndAccessorCopiesUntilCancellation) {
+        auto check = [&](auto& buffer) {
+            auto native = buffer.native();
+            const auto binding = buffer.binding();
+            auto accessor = binding.native();
+            const std::uint32_t initial = 13, replacement = 37;
+            ASSERT_TRUE(native.copy(initial));
+            auto manager = make_manager();
+            auto phase = manager.start_phase<vsl::ComputePhase>();
+            r::uniform_view<std::uint32_t>(buffer).descriptor().use.record(manager.get_buffer());
+            EXPECT_THROW(native.copy(replacement), std::logic_error);
+            EXPECT_THROW(native.copy(&replacement, std::size_t{1}), std::logic_error);
+            EXPECT_THROW(accessor.copy(replacement), std::logic_error);
+            EXPECT_THROW(accessor.copy(&replacement, 1), std::logic_error);
+            phase.cancel();
+            const auto bytes = buffer.read(sizeof(initial));
+            EXPECT_EQ(std::memcmp(bytes.data(), &initial, sizeof(initial)), 0);
+            EXPECT_TRUE(native.copy(&replacement, std::size_t{1}));
+            EXPECT_TRUE(accessor.copy(initial));
+        };
+        Host ordinary(device, 4);
+        check(ordinary);
+        if (host_coherent_available()) {
+            using Coherent = vsl::StagingBuffer<vsl::MemoryType::UNIFORM_BUFFER>;
+            auto coherent = r::make_custom_buffer(Coherent(device, 4));
+            check(coherent);
+        }
+    }
+
     TEST_F(TypedAHOBufferVulkanIntegrationTest, BusyReplacementIsRejectedBeforePublication) {
         using Native = std::remove_cvref_t<decltype(std::declval<Host&>().native())>;
         struct Reuse {
@@ -131,7 +167,8 @@ namespace {
         t::TypedDescriptorSet<Set> set(device, descriptors);
         set.write<0>(r::uniform_view<std::uint32_t>(uniform));
         set.write<1>(r::storage_view<std::uint32_t>(output));
-        const auto old = uniform.native().backend();
+        auto snapshot = uniform.native();
+        const auto& old = snapshot.backend();
         uniform.reserve(64);
         uniform.write(std::as_bytes(std::span(&zero, 1)));
         vsl::Shader<vsl::ShaderType::COMPUTE> shader(device, vsl_test::shader_path("typed_frame.comp.spv"));
@@ -142,6 +179,7 @@ namespace {
         EXPECT_TRUE(uniform.busy());
         EXPECT_FALSE(uniform.wait(0));
         EXPECT_TRUE(old.use_state()->busy());
+        EXPECT_THROW(snapshot.copy(zero), std::logic_error);
         EXPECT_FALSE(uniform.native().backend().use_state()->busy());
         EXPECT_TRUE(output.native().backend().use_state()->busy());
         EXPECT_TRUE(output.busy());
@@ -160,6 +198,7 @@ namespace {
         std::memcpy(&result, output.read(sizeof(result)).data(), sizeof(result));
         EXPECT_EQ(result, value);
         EXPECT_FALSE(old.use_state()->busy());
+        EXPECT_TRUE(snapshot.copy(zero));
         EXPECT_FALSE(uniform.busy());
         EXPECT_NO_THROW(uniform.write({}));
     }

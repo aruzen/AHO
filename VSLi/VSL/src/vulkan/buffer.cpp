@@ -119,6 +119,12 @@ void VSL_NAMESPACE::BufferAccessor::flush(LocalBufferHolder& holder) {
     FlushBuffer(holder, _storage->usage, _storage->properties, _storage->sharing);
 }
 
+VSL_NAMESPACE::BufferAccessor::LocalBufferHolder VSL_NAMESPACE::BufferAccessor::map_for_copy() {
+    if (_storage)
+        _storage->use.require_idle();
+    return data();
+}
+
 void VSL_NAMESPACE::BufferAccessor::flush_copied(LocalBufferHolder& holder, std::size_t bytes) {
     if (!bytes)
         return;

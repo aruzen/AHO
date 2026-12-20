@@ -37,3 +37,7 @@ namespace VSL_NAMESPACE::lifetime::detail {
     template class SlotOperations<storage::ImageLayout, impl::ImageRequest>;
     template class SlotOperations<storage::SamplerLayout, impl::SamplerRequest>;
 } // namespace VSL_NAMESPACE::lifetime::detail
+
+void VSL_NAMESPACE::typed::detail::StaticPlacement::Mark(impl::BufferImpl& buffer, const Completion& completion) {
+    buffer.use.mark_used(completion);
+}

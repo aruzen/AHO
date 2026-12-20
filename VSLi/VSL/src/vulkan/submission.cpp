@@ -17,7 +17,6 @@ namespace VSL_NAMESPACE::impl {
         void settle_after_idle(SubmissionWork& work, vk::Result idle) noexcept;
         void withdraw_unresolved(SubmissionWork& work) noexcept;
         void adopt_unresolved(SubmissionWork& work) noexcept;
-        bool holds(const SubmissionWork& work, const std::shared_ptr<void>& owner) noexcept;
 
         void publish(SubmissionWork& work, Completion::Status status) noexcept {
             if (work.result)
@@ -98,10 +97,6 @@ namespace VSL_NAMESPACE::impl {
             }
         }
 
-        bool holds(const SubmissionWork& work, const std::shared_ptr<void>& owner) noexcept {
-            const auto same = [&](const std::shared_ptr<void>& held) { return !held.owner_before(owner) && !owner.owner_before(held); };
-            return std::ranges::any_of(work.completion_resources, same) || std::ranges::any_of(work.resources, same);
-        }
     } // namespace
 
     CompletionRetention::CompletionRetention(const CommandBuffer& buffer, std::size_t owners) {
@@ -124,15 +119,6 @@ namespace VSL_NAMESPACE::impl {
         auto& owners = _work->completion_resources;
         if (owners.size() > _restore)
             owners.erase(std::next(owners.begin(), static_cast<std::ptrdiff_t>(_restore)), owners.end());
-    }
-
-    void CompletionRetention::add(std::shared_ptr<void> owner) {
-        if (!_work || !owner.use_count() || holds(*_work, owner))
-            return;
-        if (!_reserved)
-            throw std::logic_error("Buffer retention exceeds its reservation");
-        _work->completion_resources.push_back(std::move(owner)); // 予約済みのため再確保しない。
-        --_reserved;
     }
 
     SubmissionSnapshot::~SubmissionSnapshot() {

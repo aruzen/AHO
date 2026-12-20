@@ -121,7 +121,7 @@ PR: [#241](https://github.com/aruzen/AHO/pull/241)、`feat/vsl-typed-block-layou
 
 ## 4. index bufferとindexed drawのTyped化
 
-既存のBindIndexBufferはwrapperへの生pointerとuint32固定のindex型を使い、DrawIndexedはcount以外の指定ができなかった。所有権を保持するBindIndexBufferAtと16/32bitの選択を追加し、DrawIndexedへinstance count・first index・符号付きbase vertex・first instanceを追加した。既存APIはそのまま残し、新しいTyped経路では所有する方を使う。
+当初の BindIndexBuffer は wrapper への生ポインタと uint32 固定の index 型を使い、DrawIndexed は count 以外の指定ができなかった。Typed 経路には世代を保持する BindIndexBufferAt と 16/32 bit の選択を追加し、DrawIndexed へ instance count・first index・符号付き base vertex・first instance を追加した。現在は通常の BindIndexBuffer も BindIndexBufferAt へ委譲し、[コマンド作成時の物理世代を保持する](VSL/command-resource-lifetime.md)。
 
 `TypedIndexBuffer<uint16_t/uint32_t>` を `binding.draw_indexed(indices, count, instances, first_index, base_vertex, first_instance)` へ渡す。descriptor/push未設定の制約は通常drawと同じ。device、index範囲、index値+base vertexと各頂点bufferの容量、instance範囲、全native引数の整数幅を記録前に検証する。commandはpipeline・頂点/index buffer・descriptor・push snapshotを保持し、記録時にGPU完了までpinする。
 

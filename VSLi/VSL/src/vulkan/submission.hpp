@@ -11,6 +11,9 @@
 // 送信の結果とWorkの保持を扱う内部処理。
 // 同期の観測で結果を確定し、phase・ring・結果の状態を公開してから、寿命の処理で使用完了の保持を解放する。
 namespace VSL_NAMESPACE::impl {
+    // 記録対象の物理世代と追加の使用情報を一度に登録する。手動記録の保持は呼び出し側が担当する。
+    void record_buffer_use(const CommandBuffer& buffer, std::span<const BufferRef> sources, const ResourceUse& extra = {});
+
     // 記録中のWorkへ、使用の終了で回収する保持を登録する。
     // 領域の予約と記録中の検証を登録とnative記録より前に行い、commitしない登録は破棄時に取り消す。
     // Phaseを通さない手動記録では保持を追加しない。

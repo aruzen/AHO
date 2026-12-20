@@ -57,6 +57,18 @@ if (VSL_TEST_SOURCES)
     add_dependencies(vsl-tests vsl-test)
     gtest_discover_tests(vsl-test TEST_PREFIX "VSL." DISCOVERY_MODE PRE_TEST NO_PRETTY_VALUES PROPERTIES TIMEOUT 60)
 
+    # 配置を切り替えた同じシナリオで descriptor 接続、記録、GPU 完了後の結果を照合する。
+    if(TARGET VSL::StaticLayout)
+        add_executable(vsl-static-bundle-test utils/typed_resource_bundle_test.cpp)
+        target_link_libraries(vsl-static-bundle-test PRIVATE VSL::StaticLayout GTest::gtest_main)
+        target_include_directories(vsl-static-bundle-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../src/private")
+        target_compile_definitions(vsl-static-bundle-test PRIVATE VSL_TEST_STATIC_BUFFERS
+            VSL_TEST_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}/shaders")
+        add_dependencies(vsl-static-bundle-test vsl-test-shaders)
+        add_dependencies(vsl-tests vsl-static-bundle-test)
+        gtest_discover_tests(vsl-static-bundle-test TEST_PREFIX "VSL.Static." DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 60)
+    endif()
+
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/typed-environment-$<CONFIG>.cmake"
         CONTENT "set(TEST_COMPILER [==[${CMAKE_CXX_COMPILER}]==])\nset(TEST_COMPILER_ID [==[${CMAKE_CXX_COMPILER_ID}]==])\nset(TEST_FRONTEND [==[${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}]==])\nset(TEST_INCLUDE_DIRS [==[$<TARGET_PROPERTY:vsl-test,INCLUDE_DIRECTORIES>]==])\nset(TEST_FLAGS [==[${CMAKE_CXX_FLAGS}]==])\nset(TEST_SYSROOT [==[${CMAKE_OSX_SYSROOT}]==])\nset(TEST_ARCHITECTURES [==[${CMAKE_OSX_ARCHITECTURES}]==])\n")
     set(typed_contract_names Valid WrongVertexBinding MissingBuffer WrongRecord DuplicateBinding DuplicateLocation

@@ -210,6 +210,7 @@ install(TARGETS VSL
 
 install(DIRECTORY "${VSL_HOME}/include/"
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+        PATTERN "typed_static_buffers.hpp" EXCLUDE
 )
 
 install(EXPORT VSLTargets

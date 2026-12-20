@@ -2,7 +2,7 @@
 #include "typed_resource_bundle_detail.hpp"
 
 namespace VSL_NAMESPACE::typed {
-    template<typename Schema>
+    template<typename Schema, typename Placement = detail::RuntimeBufferPlacement>
     class TypedResourceBundle;
 
     template<typename Schema>
@@ -10,8 +10,10 @@ namespace VSL_NAMESPACE::typed {
         std::shared_ptr<detail::BundleSharedState<Schema>> _shared;
         detail::BundleStorageType<Schema> _resources;
         typename detail::BundleSets<typename Schema::Resources::Sets>::Type _sets;
-        friend class TypedResourceBundle<Schema>;
-        TypedResourceFrame(LogicalDeviceAccessor device, graphic_resource::ManagerInterface& manager,
+        template<typename, typename>
+        friend class TypedResourceBundle;
+        template<typename Placement>
+        TypedResourceFrame(Placement, LogicalDeviceAccessor device, graphic_resource::ManagerInterface& manager,
                            std::shared_ptr<detail::BundleSharedState<Schema>> shared, const ResourceAllocationPlan<Schema>& plan);
 
     public:
@@ -37,7 +39,8 @@ namespace VSL_NAMESPACE::typed {
     template<typename Schema>
     class TypedSharedResources {
         std::shared_ptr<detail::BundleSharedState<Schema>> _shared;
-        friend class TypedResourceBundle<Schema>;
+        template<typename, typename>
+        friend class TypedResourceBundle;
         explicit TypedSharedResources(std::shared_ptr<detail::BundleSharedState<Schema>> shared) : _shared(std::move(shared)) {}
 
     public:
@@ -48,7 +51,7 @@ namespace VSL_NAMESPACE::typed {
         auto& buffer() { return std::get<Schema::Index(set, binding)>(_shared->resources).value()[element]; }
     };
 
-    template<typename Schema>
+    template<typename Schema, typename Placement>
     class TypedResourceBundle {
         ResourceAllocationPlan<Schema> _plan;
         std::shared_ptr<detail::BundleSharedState<Schema>> _shared;
@@ -83,9 +86,10 @@ namespace VSL_NAMESPACE::typed {
     };
 
     template<typename Schema>
-    TypedResourceFrame<Schema>::TypedResourceFrame(LogicalDeviceAccessor device, graphic_resource::ManagerInterface& manager,
+    template<typename Placement>
+    TypedResourceFrame<Schema>::TypedResourceFrame(Placement, LogicalDeviceAccessor device, graphic_resource::ManagerInterface& manager,
                                                    std::shared_ptr<detail::BundleSharedState<Schema>> shared, const ResourceAllocationPlan<Schema>& plan)
-        : _shared(std::move(shared)), _resources(detail::make_bundle_storage<ResourceScope::PER_FRAME>(device, plan, std::tuple<>{})),
+        : _shared(std::move(shared)), _resources(detail::make_bundle_storage<ResourceScope::PER_FRAME, Placement>(device, plan, std::tuple<>{})),
           _sets(detail::make_bundle_sets<Schema>(device, manager, _resources, *_shared)) {}
 
     template<typename Schema>
@@ -110,24 +114,24 @@ namespace VSL_NAMESPACE::typed {
         return std::apply([&](const auto&... sets) { return binding.bind_resources(sets...); }, _sets);
     }
 
-    template<typename Schema>
+    template<typename Schema, typename Placement>
     template<typename... Inputs>
     requires(detail::bundle_inputs_match<Schema, Inputs...>())
-    TypedResourceBundle<Schema>::TypedResourceBundle(CommandManager manager, graphic_resource::ManagerInterface& descriptors,
-                                                     const ResourceAllocationSizes<Schema>& sizes, const Inputs&... inputs)
+    TypedResourceBundle<Schema, Placement>::TypedResourceBundle(CommandManager manager, graphic_resource::ManagerInterface& descriptors,
+                                                                const ResourceAllocationSizes<Schema>& sizes, const Inputs&... inputs)
         : _plan(detail::bundle_frame_count(manager), sizes),
-          _shared(detail::make_bundle_shared(manager.get_device(), descriptors, _plan, std::tie(inputs...))),
-          _frames(manager, [&](size_t) { return Frame(manager.get_device(), descriptors, _shared, _plan); }) {}
+          _shared(detail::make_bundle_shared<Placement>(manager.get_device(), descriptors, _plan, std::tie(inputs...))),
+          _frames(manager, [&](size_t) { return Frame(Placement{}, manager.get_device(), descriptors, _shared, _plan); }) {}
 
-    template<typename Schema>
-    void TypedResourceBundle<Schema>::require_available() const {
+    template<typename Schema, typename Placement>
+    void TypedResourceBundle<Schema, Placement>::require_available() const {
         if (!_shared || _initializing || _initialization_failed)
             throw std::logic_error("Typed resource bundle is moved, initializing, or has a failed shared initialization");
     }
-    template<typename Schema>
+    template<typename Schema, typename Placement>
     template<typename Initialize>
     requires std::invocable<Initialize&, TypedSharedResources<Schema>&> && std::same_as<std::invoke_result_t<Initialize&, TypedSharedResources<Schema>&>, void>
-    void TypedResourceBundle<Schema>::initialize_shared(Initialize&& initialize) {
+    void TypedResourceBundle<Schema, Placement>::initialize_shared(Initialize&& initialize) {
         require_available();
         if (_started || _shared_initialized)
             throw std::logic_error("Shared typed resources must be initialized once before frame use");
@@ -143,18 +147,18 @@ namespace VSL_NAMESPACE::typed {
         _initializing = false;
         _shared_initialized = true;
     }
-    template<typename Schema>
+    template<typename Schema, typename Placement>
     template<typename Update>
     requires std::invocable<Update&, TypedResourceFrame<Schema>&> && std::same_as<std::invoke_result_t<Update&, TypedResourceFrame<Schema>&>, void>
-    void TypedResourceBundle<Schema>::update(const ComputePhase& phase, Update&& update) {
+    void TypedResourceBundle<Schema, Placement>::update(const ComputePhase& phase, Update&& update) {
         require_available();
         _frames.update(phase, [&](Frame& frame) {
             _started = true;
             std::invoke(update, frame);
         });
     }
-    template<typename Schema>
-    const TypedResourceFrame<Schema>& TypedResourceBundle<Schema>::get(const ComputePhase& phase) {
+    template<typename Schema, typename Placement>
+    const TypedResourceFrame<Schema>& TypedResourceBundle<Schema, Placement>::get(const ComputePhase& phase) {
         require_available();
         const auto& frame = _frames.get(phase);
         _started = true;

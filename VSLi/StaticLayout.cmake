@@ -14,8 +14,9 @@ add_custom_command(OUTPUT "${layout_header}"
     VERBATIM)
 add_custom_target(vsl-layout-header DEPENDS "${layout_header}")
 
-target_sources(VSL PRIVATE VSL/src/utils/static_layout.cpp)
-set_source_files_properties(VSL/src/utils/static_layout.cpp PROPERTIES INCLUDE_DIRECTORIES "${layout_dir}")
+set(layout_sources VSL/src/utils/static_layout.cpp VSL/src/lifetime/static_buffers.cpp)
+target_sources(VSL PRIVATE ${layout_sources})
+set_source_files_properties(${layout_sources} PROPERTIES INCLUDE_DIRECTORIES "${layout_dir}")
 add_dependencies(VSL vsl-layout-header)
 
 add_library(VSLStaticLayout INTERFACE)
@@ -27,4 +28,5 @@ target_include_directories(VSLStaticLayout INTERFACE
     "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/vsl-layout>")
 add_dependencies(VSLStaticLayout vsl-layout-header)
 install(TARGETS VSLStaticLayout EXPORT VSLTargets)
-install(FILES "${layout_header}" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/vsl-layout/VSL/utils")
+install(FILES "${layout_header}" "${VSL_HOME}/include/VSL/utils/typed_static_buffers.hpp"
+    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/vsl-layout/VSL/utils")

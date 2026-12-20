@@ -66,7 +66,8 @@ def main():
                 header.write_text(original_text.replace(declaration.group(), changed))
                 result = subprocess.run(['cmake', '--build', str(consumer), '--target', 'layout-consumer'],
                                         capture_output=True, text=True)
-                if not result.returncode or 'verify_layout' not in result.stdout + result.stderr:
+                # 明示的な照合を呼ばなくても、固定配置の生成入口そのものが不一致を拒否する。
+                if not result.returncode or 'SlotOperations' not in result.stdout + result.stderr:
                     raise RuntimeError(f'配置の不一致をリンク時に拒否できませんでした\n{result.stdout}{result.stderr}')
         finally:
             header.write_text(original_text)

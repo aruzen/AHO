@@ -21,7 +21,25 @@ TypedFrameResourcesは任意の型付き資源構造体を管理するが、buff
 
 ## メモリ計画の境界
 
-payload byte数はC++のsizeofと要素数の積。Vulkan memory requirements、alignment、専用allocation、descriptor poolのdriver内部メモリ、ホスト側pimplの確保量は含めない。今回は既存の所有方式で生成し、arena・placement newは後続の段階とする。
+payload byte数はC++のsizeofと要素数の積。Vulkan memory requirements、alignment、専用allocation、descriptor poolのdriver内部メモリ、ホスト側pimplの確保量は含めない。
+
+## BufferImpl の固定配置
+
+通常の `TypedResourceBundle<Allocation>` はライブラリ内部で動的に配置を計画する。[VSL::StaticLayout](installed-package.md) をリンクすると、同じ schema で固定配置も選べる。
+
+```cpp
+#include <VSL/utils/typed_resource_bundle.hpp>
+#include <VSL/utils/typed_static_buffers.hpp>
+
+using Bundle = vsl::typed::TypedResourceBundle<Allocation, vsl::typed::StaticBufferPlacement>;
+Bundle resources(context.commands(), context.descriptor_manager(), sizes);
+```
+
+共有分と各フレーム枠を別々に確保する。各ブロックの slot 数は、該当 scope の内部 Buffer の descriptor 配列数の合計。外部入力は除き、0 個のときは確保しない。`RuntimeElements` は各 Buffer の容量だけを変える。フレーム枠の個数は実行時に決まる。
+
+固定配置では親 Device を保持する header と整列済みの実体領域を同じオブジェクトに置く。構築中に完成した先頭部分の長さだけを管理し、失敗時も最後の参照を解放するときも逆順で破棄する。実体を公開するときに `index * BufferLayout::SIZE` から各アドレスを決め、完全型を知る VSL 内で参照を復元する。更新・記録は解決済みの参照を使う。
+
+この経路では slot ごとの破棄記録や配置表を確保しない。要求と参照の一時配列、各ラッパーが共有する所有権、descriptor、Vulkan デバイスメモリは残る。配置を切り替えても、コマンドによる保持や完了・取消の契約は共通。
 
 ## 宣言からの自動生成
 

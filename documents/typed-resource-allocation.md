@@ -13,7 +13,27 @@ TypedFrameResourcesは任意の型付き資源構造体を管理するが、buff
 - `ResourceScope::SHARED`はbufferを全枠で共有する。同じsetにPER_FRAMEのbindingがあればsetは枠ごと、全bindingが共有ならsetも1つを共有する。
 - `RuntimeElements`は`ResourceAllocationSizes<Schema>::set<set, binding>(count)`で実行時の要素数を指定する。未指定・0は計画時に拒否する。
 - `ExternalAllocation<set, binding>`は既存のTyped資源を接続する。画像サイズや初期layoutなどは既存の資源作成・同期APIで指定する。
-- descriptorの配列数はResourceSchema、buffer内部の要素数は割当schemaが持つ。配列の各bufferは同じ要素数で、別々に生成する。
+- descriptorの配列数はResourceSchema、buffer内部の要素数は割当schemaが持つ。通常の `BufferAllocation` は配列要素ごとに独立した実体を作る。
+
+## 一つの Buffer を複数箇所へ接続する
+
+`ResourceId` は schema 内の資源を表す。`BindingKey` は set・binding・配列要素を表す。`ResourceSlot` は寿命群とその中の配置番号を持つ。同じ ID に接続した要素は、同じフレーム枠で一つの実体と使用状態を共有する。
+
+```cpp
+namespace t = vsl::typed;
+using Bias = t::BufferResource<t::ResourceId{10}, t::FixedElements<1>, t::ResourceScope::SHARED>;
+using Extra = t::BufferResource<t::ResourceId{20}, t::FixedElements<1>, t::ResourceScope::SHARED>;
+using Allocation = t::ResourceAllocationSchema<Resources,
+    t::BufferAllocation<2, 0>, t::BindBuffers<2, 1, Bias>,
+    t::BufferAllocation<2, 3>, t::BindBuffers<5, 0, Extra, Bias>>;
+
+static_assert(Allocation::Id({5, 0, 1}) == Bias::ID);
+static_assert(Allocation::Slot(Bias::ID) == Allocation::Slot(t::BindingKey{2, 1}));
+```
+
+この例は `typed_bundle.comp` に対応する。set 2 の binding 1 と set 5 の配列の後半が Bias を読む。共有分は Buffer 2 個で、接続先は 3 個。最初の接続先でだけ実体と payload の確保量を計上し、各 descriptor は個別に数える。匿名の内部割当は `Id` が空になり、外部入力には内部 slot を作らない。
+
+同じ ID の用途、payload の型とレイアウト、寿命群、要素数の方針は一致させる。配列の各要素は同一の寿命と容量方針を用いる。`RuntimeElements` の場合は接続先の各 binding に同じ実行時要素数を指定する。不一致は Vulkan 資源の生成前に拒否する。
 
 `ResourceAllocationPlan<Schema>`はGPUを使わずにbuffer数、descriptor set／descriptor数、論理payload byte数を計算する。固定容量ならconstexprでも利用できる。積と合計のoverflowは検出する。
 
@@ -35,7 +55,7 @@ using Bundle = vsl::typed::TypedResourceBundle<Allocation, vsl::typed::StaticBuf
 Bundle resources(context.commands(), context.descriptor_manager(), sizes);
 ```
 
-共有分と各フレーム枠を別々に確保する。各ブロックの slot 数は、該当 scope の内部 Buffer の descriptor 配列数の合計。外部入力は除き、0 個のときは確保しない。`RuntimeElements` は各 Buffer の容量だけを変える。フレーム枠の個数は実行時に決まる。
+共有分と各フレーム枠を別々に確保する。各ブロックの slot 数は、該当 scope の重複を除いた内部 Buffer の個数。外部入力は除き、0 個のときは確保しない。`RuntimeElements` は各 Buffer の容量だけを変える。フレーム枠の個数は実行時に決まる。
 
 固定配置では親 Device を保持する header と整列済みの実体領域を同じオブジェクトに置く。構築中に完成した先頭部分の長さだけを管理し、失敗時も最後の参照を解放するときも逆順で破棄する。実体を公開するときに `index * BufferLayout::SIZE` から各アドレスを決め、完全型を知る VSL 内で参照を復元する。更新・記録は解決済みの参照を使う。
 

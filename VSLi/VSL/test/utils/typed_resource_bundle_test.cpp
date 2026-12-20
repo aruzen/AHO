@@ -203,6 +203,41 @@ namespace {
     }
 #endif
 
+    TEST_F(TypedBundleVulkanIntegrationTest, OneResourceFeedsTwoSetsAndAnArrayElement) {
+        using Bias = t::BufferResource<t::ResourceId{10}, t::FixedElements<1>, t::ResourceScope::SHARED>;
+        using Extra = t::BufferResource<t::ResourceId{20}, t::FixedElements<1>, t::ResourceScope::SHARED>;
+        using Schema = t::ResourceAllocationSchema<Resources, t::BufferAllocation<2, 0>, t::BindBuffers<2, 1, Bias>,
+                                                   t::BufferAllocation<2, 3>, t::BindBuffers<5, 0, Extra, Bias>>;
+        static_assert(Schema::Slot(Bias::ID) == Schema::Slot(t::BindingKey{5, 0, 1}));
+        static_assert(Schema::Id({5, 0, 1}) == Bias::ID);
+        static_assert(!Schema::Id({2, 0}));
+        static_assert(Schema::Slot(Bias::ID) != Schema::Slot(Extra::ID));
+        static_assert(t::detail::bundle_slot_count<t::ResourceScope::SHARED, Schema>() == 2);
+        auto manager = make_manager().independent(1);
+        CountingManager descriptors(device);
+        TestBundle<Schema> bundle(manager, descriptors);
+        EXPECT_EQ(bundle.plan().totals().buffers, 4u);
+        EXPECT_EQ(bundle.plan().totals().descriptors, 5u);
+        EXPECT_EQ(bundle.plan().totals().payload_bytes, 16u);
+        bundle.initialize_shared([](auto& shared) {
+            const std::uint32_t bias = 11, extra = 7;
+            shared.template buffer<2, 1>().copy(std::span(&bias, 1));
+            shared.template buffer<5, 0, 0>().copy(std::span(&extra, 1));
+        });
+        vsl::Shader<vsl::ShaderType::COMPUTE> shader(device, vsl_test::shader_path("typed_bundle.comp.spv"));
+        t::TypedComputePipeline<Resources> pipeline(device, vsl::pipeline_layout::ShaderGroup("shared buffer", {shader}));
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        const auto& frame = bundle.get(phase);
+        EXPECT_EQ((&frame.buffer<2, 1>()), (&frame.buffer<5, 0, 1>()));
+        phase << frame.bind_resources(pipeline).dispatch(1);
+        host_read_barrier(manager, phase.frame_slot);
+        ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        ASSERT_TRUE(phase.completion().wait());
+        auto output = frame.buffer<2, 3>().backend();
+        auto mapped = output.data();
+        EXPECT_EQ(*static_cast<const std::uint32_t*>(mapped.data), 29u);
+    }
+
     TEST_F(TypedBundleVulkanIntegrationTest, AutomaticallyConnectedSparseSetsAndArraysReachTheShaderAcrossSlotReuse) {
         auto manager = make_manager().independent(3);
         CountingManager descriptors(device);

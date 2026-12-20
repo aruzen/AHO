@@ -1,6 +1,7 @@
 #pragma once
 #include "typed_descriptor_schema.hpp"
 #include <limits>
+#include <optional>
 
 namespace VSL_NAMESPACE::typed {
     enum class ResourceScope {
@@ -14,6 +15,27 @@ namespace VSL_NAMESPACE::typed {
         static constexpr size_t COUNT = count;
     };
     struct RuntimeElements {};
+
+    struct ResourceId {
+        std::uint64_t value;
+        constexpr bool operator==(const ResourceId&) const = default;
+    };
+    struct BindingKey {
+        std::uint32_t set, binding, element = 0;
+        constexpr bool operator==(const BindingKey&) const = default;
+    };
+    struct ResourceSlot {
+        ResourceScope scope;
+        size_t index;
+        constexpr bool operator==(const ResourceSlot&) const = default;
+    };
+
+    template<ResourceId id, typename Elements_ = FixedElements<1>, ResourceScope scope = ResourceScope::PER_FRAME>
+    struct BufferResource {
+        using Elements = Elements_;
+        static constexpr ResourceId ID = id;
+        static constexpr ResourceScope SCOPE = scope;
+    };
 
     namespace detail {
         template<typename T>
@@ -67,6 +89,14 @@ namespace VSL_NAMESPACE::typed {
         static constexpr bool EXTERNAL = false, DYNAMIC = detail::AllocationElements<Elements>::DYNAMIC;
         static constexpr size_t ELEMENTS = detail::AllocationElements<Elements>::COUNT;
     };
+
+    // 配列内の要素数と寿命は従来どおり binding 単位。接続する資源は配列要素ごとに指定する。
+    template<std::uint32_t set, std::uint32_t binding, class First, class... Rest>
+    struct BindBuffers : BufferAllocation<set, binding, typename First::Elements, First::SCOPE> {
+        static_assert(((std::same_as<typename First::Elements, typename Rest::Elements> && First::SCOPE == Rest::SCOPE) && ...),
+                      "Typed allocation array requires one size policy and scope");
+        static constexpr std::array IDS{First::ID, Rest::ID...};
+    };
     template<std::uint32_t set, std::uint32_t binding>
     struct ExternalAllocation {
         static constexpr std::uint32_t SET = set, BINDING = binding;
@@ -85,6 +115,29 @@ namespace VSL_NAMESPACE::typed {
         size_t elements;
     };
 
+    namespace detail {
+        template<class T>
+        inline constexpr char PAYLOAD_TAG = 0;
+
+        // 一つの実体の構築を最初の接続先に割り当てる。後続の接続は同じ実体を借りる。
+        struct BufferPlacement {
+            BindingKey key;
+            std::optional<ResourceId> id;
+            ResourceSlot slot;
+            size_t entry, local;
+        };
+        template<size_t bindings, size_t elements>
+        struct PlacementPlan {
+            std::array<BufferPlacement, elements> connections{};
+            std::array<size_t, bindings> counts{};
+            size_t shared = 0, per_frame = 0;
+            constexpr void connect(size_t next, size_t index, BindingKey key, std::optional<ResourceId> id,
+                                   const std::array<ResourceAllocationEntry, bindings>& entries, const std::array<const char*, bindings>& layouts);
+            constexpr BufferPlacement resolve(BindingKey key) const;
+            constexpr BufferPlacement resolve(ResourceId id) const;
+        };
+    } // namespace detail
+
     template<typename Resources_, typename... Allocations_>
     struct ResourceAllocationSchema {
         using Resources = Resources_;
@@ -99,6 +152,11 @@ namespace VSL_NAMESPACE::typed {
         static consteval bool IsValid();
         static_assert(IsValid(), "Typed allocation must cover every shader binding exactly once with a valid allocation kind/scope");
         static constexpr size_t Index(std::uint32_t set, std::uint32_t binding);
+        static consteval auto MakePlacement();
+        static constexpr auto PLACEMENT = MakePlacement();
+        static constexpr std::optional<ResourceId> Id(BindingKey key) { return PLACEMENT.resolve(key).id; }
+        static constexpr ResourceSlot Slot(BindingKey key) { return PLACEMENT.resolve(key).slot; }
+        static constexpr ResourceSlot Slot(ResourceId id) { return PLACEMENT.resolve(id).slot; }
         static constexpr size_t SetIndex(std::uint32_t set);
         static constexpr bool SetIsPerFrame(std::uint32_t set);
         template<std::uint32_t set, std::uint32_t binding>
@@ -142,6 +200,43 @@ namespace VSL_NAMESPACE::typed {
     };
 
     namespace detail {
+        template<size_t bindings, size_t elements>
+        constexpr void PlacementPlan<bindings, elements>::connect(size_t next, size_t index, BindingKey key, std::optional<ResourceId> id,
+                                                                  const std::array<ResourceAllocationEntry, bindings>& entries, const std::array<const char*, bindings>& layouts) {
+            const auto& entry = entries[index];
+            if (id) {
+                for (size_t i = 0; i < next; ++i) {
+                    const auto& previous = connections[i];
+                    if (previous.id != id)
+                        continue;
+                    const auto& source = entries[previous.entry];
+                    if (entry.kind != source.kind || entry.scope != source.scope || entry.elements != source.elements ||
+                        entry.dynamic != source.dynamic || layouts[index] != layouts[previous.entry])
+                        throw "Typed allocation resource has conflicting declarations";
+                    connections[next] = previous;
+                    connections[next].key = key;
+                    return;
+                }
+            }
+            auto& slot = entry.scope == ResourceScope::SHARED ? shared : per_frame;
+            connections[next] = {key, id, {entry.scope, slot++}, index, counts[index]++};
+        }
+
+        template<size_t bindings, size_t elements>
+        constexpr BufferPlacement PlacementPlan<bindings, elements>::resolve(BindingKey key) const {
+            for (const auto& connection : connections)
+                if (connection.key == key)
+                    return connection;
+            throw std::invalid_argument("Unknown internal typed allocation binding");
+        }
+        template<size_t bindings, size_t elements>
+        constexpr BufferPlacement PlacementPlan<bindings, elements>::resolve(ResourceId id) const {
+            for (const auto& connection : connections)
+                if (connection.id == id)
+                    return connection;
+            throw std::invalid_argument("Unknown typed allocation resource");
+        }
+
         constexpr size_t allocation_add(size_t first, size_t second) {
             if (second > std::numeric_limits<size_t>::max() - first)
                 throw std::overflow_error("Typed allocation total overflow");
@@ -192,6 +287,38 @@ namespace VSL_NAMESPACE::typed {
                     return false;
         }
         return true;
+    }
+
+    template<typename Resources, typename... Specs>
+    consteval auto ResourceAllocationSchema<Resources, Specs...>::MakePlacement() {
+        constexpr size_t elements = [] {
+            size_t count = 0;
+            for (const auto& entry : ENTRIES)
+                if (!entry.external)
+                    count = detail::allocation_add(count, entry.descriptors);
+            return count;
+        }();
+        detail::PlacementPlan<COUNT, elements> plan;
+        std::array<const char*, COUNT> layouts{};
+        size_t next = 0;
+        auto add = [&]<class Spec>() {
+            if constexpr (!Spec::EXTERNAL) {
+                constexpr auto index = Index(Spec::SET, Spec::BINDING);
+                constexpr auto entry = ENTRIES[index];
+                layouts[index] = &detail::PAYLOAD_TAG<typename Binding<Spec::SET, Spec::BINDING>::MemoryLayout>;
+                if constexpr (requires { Spec::IDS; })
+                    static_assert(Spec::IDS.size() == entry.descriptors, "Typed allocation must name every descriptor array element");
+                for (std::uint32_t element = 0; element < entry.descriptors; ++element) {
+                    const BindingKey key{Spec::SET, Spec::BINDING, element};
+                    std::optional<ResourceId> id;
+                    if constexpr (requires { Spec::IDS; })
+                        id = Spec::IDS[element];
+                    plan.connect(next++, index, key, id, ENTRIES, layouts);
+                }
+            }
+        };
+        (add.template operator()<Specs>(), ...);
+        return plan;
     }
 
     template<typename Resources, typename... Specs>
@@ -250,12 +377,15 @@ namespace VSL_NAMESPACE::typed {
             if (!entry.external && !elements)
                 throw std::invalid_argument("Typed allocation runtime element count was not supplied");
             const auto instances = entry.scope == ResourceScope::PER_FRAME ? frames : 1;
-            const auto buffers = entry.external ? 0 : detail::allocation_multiply(entry.descriptors, instances);
+            const auto buffers = detail::allocation_multiply(Schema::PLACEMENT.counts[index], instances);
             const auto bytes = detail::allocation_multiply(detail::allocation_multiply(elements, entry.payload_size), buffers);
             _entries[index] = {entry, elements, instances, buffers, bytes};
             _totals.buffers = detail::allocation_add(_totals.buffers, buffers);
             _totals.payload_bytes = detail::allocation_add(_totals.payload_bytes, bytes);
         }
+        for (const auto& connection : Schema::PLACEMENT.connections)
+            if (connection.id && _entries[connection.entry].elements != _entries[Schema::Index(connection.key.set, connection.key.binding)].elements)
+                throw std::invalid_argument("Shared typed allocation has conflicting runtime element counts");
         for (const auto set : Schema::Resources::SET_NUMBERS) {
             const auto instances = Schema::SetIsPerFrame(set) ? frames : 1;
             _totals.descriptor_sets = detail::allocation_add(_totals.descriptor_sets, instances);

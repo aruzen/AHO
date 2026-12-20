@@ -45,13 +45,15 @@ namespace VSL_NAMESPACE::typed {
         struct BundleValue {
             using Binding = typename Schema::template Binding<Spec::SET, Spec::BINDING>;
             using Element = TypedResourceBuffer<typename Binding::Payload, Binding::POINT.binding_type>;
-            using Type = std::array<Element, Binding::POINT.amount>;
+            static constexpr size_t COUNT = Schema::PLACEMENT.counts[Schema::Index(Spec::SET, Spec::BINDING)];
+            using Type = std::array<Element, COUNT>;
         };
         template<typename Schema, typename Spec>
         struct BundleValue<Schema, Spec, true> {
             using Binding = typename Schema::template Binding<Spec::SET, Spec::BINDING>;
             using Element = BundleExternalValue<Binding>;
-            using Type = std::array<Element, Binding::POINT.amount>;
+            static constexpr size_t COUNT = Binding::POINT.amount;
+            using Type = std::array<Element, COUNT>;
         };
         template<typename Schema, typename Tuple>
         struct BundleStorage;
@@ -86,8 +88,8 @@ namespace VSL_NAMESPACE::typed {
         auto bundle_buffer_requests(const ResourceAllocationPlan<Schema>& plan);
         template<ResourceScope scope, typename Placement, typename Schema, typename Inputs>
         auto make_bundle_storage(LogicalDeviceAccessor device, const ResourceAllocationPlan<Schema>& plan, const Inputs& inputs);
-        template<typename Schema, typename Spec>
-        const auto& bundle_values(const BundleStorageType<Schema>& frame, const BundleSharedState<Schema>& shared);
+        template<typename Schema, BindingKey key, typename Storage>
+        decltype(auto) bundle_value(Storage& storage);
         template<typename Schema, typename Set>
         void connect_bundle_set(TypedDescriptorSet<typename Set::Layout>& set, const BundleStorageType<Schema>& frame, const BundleSharedState<Schema>& shared);
         template<typename Schema, typename Set>
@@ -160,23 +162,15 @@ namespace VSL_NAMESPACE::typed {
                 } else {
                     const auto count = plan.template entry<Spec::SET, Spec::BINDING>().elements;
                     // 配置済みの実体を要求と同じ順に受け取る。
-                    auto storage = placed.first<Value::Binding::POINT.amount>();
-                    placed = placed.subspan(Value::Binding::POINT.amount);
+                    auto storage = placed.first<Value::COUNT>();
+                    placed = placed.subspan(Value::COUNT);
                     return typename Value::Type{{typename Value::Element(std::move(storage[indices]), count)...}};
                 }
-            }(std::make_index_sequence<Value::Binding::POINT.amount>{});
+            }(std::make_index_sequence<Value::COUNT>{});
         }
         template<ResourceScope scope, typename Schema>
         consteval size_t bundle_slot_count() {
-            size_t count = 0;
-            for (const auto& entry : Schema::ENTRIES) {
-                if (entry.scope != scope || entry.external)
-                    continue;
-                if (entry.descriptors > std::numeric_limits<size_t>::max() - count)
-                    throw "Typed bundle slot count overflow";
-                count += entry.descriptors;
-            }
-            return count;
+            return scope == ResourceScope::SHARED ? Schema::PLACEMENT.shared : Schema::PLACEMENT.per_frame;
         }
         template<ResourceScope scope, typename Schema>
         auto bundle_buffer_requests(const ResourceAllocationPlan<Schema>& plan) {
@@ -186,7 +180,7 @@ namespace VSL_NAMESPACE::typed {
                 if constexpr (Spec::SCOPE == scope && !Spec::EXTERNAL) {
                     using Value = BundleValue<Schema, Spec>;
                     const auto count = plan.template entry<Spec::SET, Spec::BINDING>().elements;
-                    for (size_t element = 0; element < Value::Binding::POINT.amount; ++element)
+                    for (size_t element = 0; element < Value::COUNT; ++element)
                         requests[slot++] = Value::Element::Request(count);
                 }
             });
@@ -206,22 +200,31 @@ namespace VSL_NAMESPACE::typed {
             });
             return storage;
         }
-        template<typename Schema, typename Spec>
-        const auto& bundle_values(const BundleStorageType<Schema>& frame, const BundleSharedState<Schema>& shared) {
-            if constexpr (Spec::SCOPE == ResourceScope::PER_FRAME)
-                return std::get<Schema::Index(Spec::SET, Spec::BINDING)>(frame).value();
-            else
-                return std::get<Schema::Index(Spec::SET, Spec::BINDING)>(shared.resources).value();
+        template<typename Schema, BindingKey key, typename Storage>
+        decltype(auto) bundle_value(Storage& storage) {
+            constexpr auto source = Schema::PLACEMENT.resolve(key);
+            return std::get<source.entry>(storage).value()[source.local];
         }
         template<typename Schema, typename Set>
         void connect_bundle_set(TypedDescriptorSet<typename Set::Layout>& set, const BundleStorageType<Schema>& frame, const BundleSharedState<Schema>& shared) {
             bundle_for_each<typename Set::Bindings>([&]<typename Binding>() {
                 using Spec = typename Schema::template Spec<Set::SET, Binding::POINT.binding>;
-                const auto& values = bundle_values<Schema, Spec>(frame, shared);
-                if constexpr (Binding::POINT.amount == 1)
-                    set.template write<Binding::POINT.binding>(values[0]);
-                else
-                    set.template write<Binding::POINT.binding>(values);
+                constexpr auto binding = Binding::POINT.binding;
+                const auto& storage = Spec::SCOPE == ResourceScope::PER_FRAME ? frame : shared.resources;
+                if constexpr (Spec::EXTERNAL) {
+                    const auto& values = std::get<Schema::Index(Set::SET, binding)>(storage).value();
+                    if constexpr (Binding::POINT.amount == 1)
+                        set.template write<binding>(values[0]);
+                    else
+                        set.template write<binding>(values);
+                } else if constexpr (Binding::POINT.amount == 1) {
+                    set.template write<binding>(bundle_value<Schema, BindingKey{Set::SET, binding}>(storage));
+                } else {
+                    [&]<size_t... indices>(std::index_sequence<indices...>) {
+                        using Value = BundleExternalValue<Binding>;
+                        set.template write<binding>(std::array{Value{bundle_value<Schema, BindingKey{Set::SET, binding, indices}>(storage).descriptor()}...});
+                    }(std::make_index_sequence<Binding::POINT.amount>{});
+                }
             });
         }
         template<typename Schema, typename Set>

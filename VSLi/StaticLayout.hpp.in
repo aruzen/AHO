@@ -6,6 +6,7 @@ namespace VSL_NAMESPACE::storage {
     // CPU 上の実体の寸法。寸法以外の配置契約を変更するときは版も更新する。
     template<class T, std::size_t revision, std::size_t bytes, std::size_t alignment>
     struct ImplLayout {
+        using Impl = T;
         static constexpr std::size_t REVISION = revision;
         static constexpr std::size_t SIZE = bytes;
         static constexpr std::size_t ALIGNMENT = alignment;

@@ -14,6 +14,11 @@ namespace VSL_NAMESPACE::impl {
     // 記録対象の物理世代と追加の使用情報を一度に登録する。手動記録の保持は呼び出し側が担当する。
     void record_buffer_use(const CommandBuffer& buffer, std::span<const BufferRef> sources, const ResourceUse& extra = {});
 
+    // Image は従来の Work 寿命、転送用 Buffer は使用完了まで保持する。
+    void retain_image(const CommandBuffer& buffer, const ImageRef& image);
+    void prepare_image_transfer(const CommandBuffer& buffer, const CommandManager& manager, const ImageRef& image,
+                                const BufferRef& storage, const ResourceUse& extra = {});
+
     // 記録中のWorkへ、使用の終了で回収する保持を登録する。
     // 領域の予約と記録中の検証を登録とnative記録より前に行い、commitしない登録は破棄時に取り消す。
     // Phaseを通さない手動記録では保持を追加しない。

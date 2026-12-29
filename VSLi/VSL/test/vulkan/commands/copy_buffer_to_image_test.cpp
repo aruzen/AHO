@@ -119,7 +119,7 @@ namespace {
         vsl::StagingBuffer<vsl::MemoryType::TRANSFER_SOURCE> source(device, std::size_t{16});
         vsl::command::CopyBufferToImage command(image, source);
         EXPECT_EQ(command.image.data_, image.data_);
-        EXPECT_EQ(command.buffer, &source);
+        EXPECT_EQ(command.source(), source.backend());
         EXPECT_EQ(command.layout, vsl::ImageLayout::UNDEFINED);
         // UNDEFINED is not a valid transfer layout; invocation of this specialization is excluded.
     }
@@ -133,7 +133,7 @@ namespace {
         vsl::StagingBuffer<vsl::MemoryType::TRANSFER_DESTINATION> readback(device, sizeof(expected));
         vsl::command::CopyBufferToArrayImage command(image, source, 1);
         EXPECT_EQ(command.image.data_, image.data_);
-        EXPECT_EQ(command.buffer, &source);
+        EXPECT_EQ(command.source(), source.backend());
         EXPECT_EQ(command.layout, vsl::ImageLayout::UNDEFINED);
         EXPECT_EQ(command.target_idx, 1u);
         auto manager = make_manager();

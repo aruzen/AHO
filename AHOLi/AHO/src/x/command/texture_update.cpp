@@ -30,17 +30,15 @@ namespace AHO_NAMESPACE::x::command {
             _source);
         source.check_available(completion);
         auto layout = texture.initialized || texture.update ? VSL_NAMESPACE::ImageLayout::SHADER_READ_ONLY_OPTIMAL : VSL_NAMESPACE::ImageLayout::UNDEFINED;
-        VSL_NAMESPACE::command::ImageUpload command(&source.native(), texture.image, layout, _region, _offset);
+        VSL_NAMESPACE::command::ImageUpload command(&source.native(), texture.image, layout, _region, _offset, source.resource_use());
         const auto info = command.copy.description();
         if (_offset > source.size() || info.byte_size > source.size() - _offset)
             throw std::out_of_range("Texture update exceeds initialized upload data");
         if (manager.get_device() != source.device() || texture.image.get_device() != source.device())
             throw std::invalid_argument("Texture update device mismatch");
-        buffer.retain(source.owner());
         command.invoke(pool, buffer, manager);
         texture.update = VSL_NAMESPACE::CompletionObservation(completion);
         texture.mark_used(completion);
-        source.mark_used(std::move(completion));
     }
 } // namespace AHO_NAMESPACE::x::command
 

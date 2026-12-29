@@ -4,6 +4,8 @@
 #ifdef VSL_TEST_STATIC_BUFFERS
 #include <VSL/utils/typed_static_buffers.hpp>
 #include <VSL/vulkan/commands/copy_buffer.hpp>
+#include <VSL/vulkan/commands/image_upload.hpp>
+#include <VSL/vulkan/commands/image_readback.hpp>
 #endif
 
 namespace {
@@ -180,6 +182,40 @@ namespace {
             EXPECT_TRUE(block.at<2>().sampler);
         }
         EXPECT_EQ(device.data_.use_count(), owners);
+    }
+
+    TEST_F(TypedBundleVulkanIntegrationTest, MixedTransferKeepsOneBlockAndTracksEachBufferSeparately) {
+        const vsl::impl::ImageRequest request{.usage = vsl::ImageType::SAMPLED | vsl::ImageType::TRANSFER_DST | vsl::ImageType::TRANSFER_SRC,
+                                              .properties = vsl::MemoryProperty::DEVICE_LOCAL,
+                                              .width = 1,
+                                              .height = 1,
+                                              .format = vk::Format::eR8G8B8A8Unorm};
+        auto block = std::make_shared<MixedBlock>(vsl::impl::ResourceHeader{device.data_}, COPY_REQUEST, request, vsl::impl::SamplerRequest{vsl::SamplingMode::NEAREST}, COPY_REQUEST);
+        const std::shared_ptr<vsl::impl::ResourceHeader> owner(block, &block->header());
+        vsl::BufferAccessor source(vsl::impl::BufferRef(block->at<0>(), owner));
+        vsl::BufferAccessor destination(vsl::impl::BufferRef(block->at<3>(), owner));
+        vsl::ImageAccessor image;
+        image.data_ = vsl::impl::ImageRef(block->at<1>(), owner);
+        auto manager = make_manager();
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        const auto work = manager.get_buffer().data_->recording_submission;
+        const auto legacy = work->resources.size();
+        const auto owners = owner.use_count();
+        ASSERT_TRUE(source.copy(19u));
+        phase << vsl::command::ImageUpload(&source, image, vsl::ImageLayout::UNDEFINED);
+        EXPECT_THROW(source.copy(0u), std::logic_error);
+        EXPECT_TRUE(destination.copy(0u));
+        phase << vsl::command::ImageReadback(&destination, image, vsl::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+        EXPECT_THROW(destination.copy(0u), std::logic_error);
+        EXPECT_EQ(work->resources.size(), legacy + 1);
+        EXPECT_TRUE(work->completion_resources.empty());
+        EXPECT_EQ(owner.use_count(), owners + 1);
+        ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        ASSERT_TRUE(phase.completion().wait());
+        EXPECT_EQ(*static_cast<const std::uint32_t*>(destination.data().data), 19u);
+        EXPECT_TRUE(source.copy(0u));
+        EXPECT_TRUE(destination.copy(0u));
+        EXPECT_EQ(owner.use_count(), owners + 1);
     }
 
     TEST_F(TypedBundleVulkanIntegrationTest, StaticRecordingRetainsEachBlockOnceAndMarksOnlyBoundSlots) {

@@ -31,6 +31,9 @@ namespace {
                   << vsl::command::ChangeImageBarrier(image, vsl::ImageLayout::TRANSFER_SRC_OPTIMAL, vsl::ImageLayout::GENERAL)
                   << vsl::command::CopyImageToBuffer(&full, image, vsl::ImageLayout::GENERAL, {}, true);
             EXPECT_EQ(phase.state, vsl::ComputePhase::State::WAIT_SUBMIT);
+            EXPECT_TRUE(source.backend().use_state()->busy());
+            EXPECT_TRUE(pixel.backend().use_state()->busy());
+            EXPECT_TRUE(full.backend().use_state()->busy());
             EXPECT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
         }
         device.data_->device.waitIdle();
@@ -62,6 +65,8 @@ namespace {
                   << vsl::command::CopyImageToBuffer(&first_result, image, vsl::ImageLayout::GENERAL, {}, true)
                   << vsl::command::CopyImageToBuffer(&second_result, image, vsl::ImageLayout::TRANSFER_SRC_OPTIMAL, {1, 1, 1, 1, 1}, true)
                   << vsl::command::ChangeImageBarrier(image, vsl::ImageLayout::TRANSFER_SRC_OPTIMAL, vsl::ImageLayout::GENERAL, 1, 1);
+            EXPECT_TRUE(first_source.backend().use_state()->busy());
+            EXPECT_TRUE(second_source.backend().use_state()->busy());
         }
         device.data_->device.waitIdle();
         auto mapped_first = first_result.data(sizeof(first));

@@ -99,6 +99,19 @@ namespace VSL_NAMESPACE::impl {
 
     } // namespace
 
+    void retain_image(const CommandBuffer& buffer, const ImageRef& image) {
+        const auto& work = buffer.data_->recording_submission;
+        if (!work)
+            return;
+        const auto& owner = image.owner();
+        const auto same = [&](const std::shared_ptr<void>& held) { return !held.owner_before(owner) && !owner.owner_before(held); };
+        if (std::ranges::any_of(work->resources, same))
+            return;
+        buffer.retain(owner);
+        // 同居する Buffer を先に使用していた場合は、長い方の保持だけを残す。
+        std::erase_if(work->completion_resources, same);
+    }
+
     CompletionRetention::CompletionRetention(const CommandBuffer& buffer, std::size_t owners) {
         if (!buffer.data_)
             throw std::invalid_argument("CommandBuffer is empty");

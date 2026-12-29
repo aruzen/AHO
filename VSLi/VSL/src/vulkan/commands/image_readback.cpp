@@ -2,9 +2,10 @@
 #include <VSL/vulkan/commands/change_image_barrier.hpp>
 #include <stdexcept>
 #include <VSL/vulkan/_pimpls.hpp>
+#include "../submission.hpp"
 
 namespace VSL_NAMESPACE::command {
-    ImageReadback::ImageReadback(BufferAccessor* destination, ImageAccessor image, ImageLayout current_layout,
+    ImageReadback::ImageReadback(const BufferAccessor* destination, ImageAccessor image, ImageLayout current_layout,
                                  ImageRegion region)
         : copy(destination, image, ImageLayout::TRANSFER_SRC_OPTIMAL, region, true), current_layout(current_layout) {}
 
@@ -12,7 +13,7 @@ namespace VSL_NAMESPACE::command {
                                  ImageLayout current_layout, ImageRegion region)
         : copy(destination, image, ImageLayout::TRANSFER_SRC_OPTIMAL, region, true), current_layout(current_layout) {}
 
-    ImageCopyInfo ImageReadback::Describe(ImageAccessor image, ImageLayout layout, ImageRegion region) {
+    static void validate_readback_layout(ImageLayout layout) {
         switch (layout) {
             case ImageLayout::GENERAL:
             case ImageLayout::COLOR_ATTACHMENT_OPTIMAL:
@@ -20,27 +21,26 @@ namespace VSL_NAMESPACE::command {
             case ImageLayout::TRANSFER_SRC_OPTIMAL:
             case ImageLayout::TRANSFER_DST_OPTIMAL:
             case ImageLayout::PRESENT:
-                return CopyImageToBuffer::Describe(image, region);
+                return;
             default:
                 throw std::invalid_argument("Readback requires defined color image contents");
         }
     }
 
+    ImageCopyInfo ImageReadback::Describe(ImageAccessor image, ImageLayout layout, ImageRegion region) {
+        validate_readback_layout(layout);
+        return CopyImageToBuffer::Describe(std::move(image), region);
+    }
+
     void ImageReadback::invoke(CommandPool pool, CommandBuffer buffer, CommandManager manager) {
-        const auto info = Describe(copy.image, current_layout, copy.region);
-        (void)copy.description(); // 遷移の記録前にコピー先を検証する。
+        validate_readback_layout(current_layout);
+        const auto info = copy.description();
         if (copy.layout != ImageLayout::TRANSFER_SRC_OPTIMAL || !copy.host_read)
             throw std::invalid_argument("Readback copy must use TransferSrcOptimal and host visibility");
-        if (!buffer.data_ || !buffer.data_->command_pool || !manager.data_ ||
-            manager.data_->device != copy.image.data_.owner()->device ||
-            buffer.data_->command_pool.owner()->device != copy.image.data_.owner()->device)
-            throw std::invalid_argument("Readback requires a command buffer and manager on the image device");
-        if (auto submission = buffer.data_->recording_submission) {
-            submission->resources.reserve(submission->resources.size() + 4);
-        }
+        impl::prepare_image_transfer(buffer, manager, copy.image.data_, copy.destination());
         ChangeImageBarrier(copy.image, current_layout, ImageLayout::TRANSFER_SRC_OPTIMAL, info.region.layer, 1)
             .invoke(pool, buffer, manager);
-        copy.invoke(pool, buffer, manager);
+        copy.record(buffer, info);
         ChangeImageBarrier(copy.image, ImageLayout::TRANSFER_SRC_OPTIMAL, current_layout, info.region.layer, 1)
             .invoke(pool, buffer, manager);
     }

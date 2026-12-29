@@ -118,8 +118,25 @@ namespace {
         vsl::command::ImageReadback command(&destination, image, vsl::ImageLayout::TRANSFER_DST_OPTIMAL);
         EXPECT_THROW(command.invoke(manager.get_pool(), buffer, empty), std::invalid_argument);
         EXPECT_EQ(buffer.data_->recording_submission->resources, retained);
+        EXPECT_TRUE(buffer.data_->recording_submission->completion_resources.empty());
+        EXPECT_FALSE(destination.backend().use_state()->busy());
         phase.cancel();
     }
+    TEST_F(ImageReadbackCommandVulkanIntegrationTest, ManualRecordingLeavesLifetimeAndSynchronizationToCaller) {
+        auto manager = make_manager();
+        auto image = initialized_image(manager);
+        vsl::StagingBuffer<vsl::MemoryType::TRANSFER_DESTINATION> destination(device, std::size_t{16});
+        auto buffer = manager.make_exclusive_buffer();
+        const auto owners = destination.backend().owner().use_count();
+        auto native = buffer.data_->command_buffers.at(buffer.get_current_buffer_idx());
+        native.begin(vk::CommandBufferBeginInfo{});
+        vsl::command::ImageReadback(&destination, image, vsl::ImageLayout::TRANSFER_DST_OPTIMAL).invoke(manager.get_pool(), buffer, manager);
+        native.end();
+        EXPECT_FALSE(buffer.completion());
+        EXPECT_FALSE(destination.backend().use_state()->busy());
+        EXPECT_EQ(destination.backend().owner().use_count(), owners);
+    }
+
     TEST_F(ImageReadbackCommandVulkanIntegrationTest, CommandKeepsDestinationWhenOriginalHandleIsDestroyedBeforeRecording) {
         auto manager = make_manager();
         auto image = initialized_image(manager);

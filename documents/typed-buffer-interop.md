@@ -7,6 +7,8 @@
 | 記録した操作 | 記録先の物理世代 | AHO の論理 Buffer |
 | --- | --- | --- |
 | VSL の `CopyBuffer` | 生成時の転送元と転送先 | その世代が現在なら AHO の更新を拒否 |
+| VSL の画像転送 | 生成時の転送元または転送先 Buffer | その世代が現在なら AHO の更新を拒否 |
+| AHO の `TextureUpdate` | 記録時に解決した転送元 | 論理 Buffer にも使用を通知し、外部の Storage と mapping を完了または取消まで保持 |
 | AHO の `uniform_view` などを使う Typed コマンド | view 取得時の世代 | 作成元が生存中なら世代交代後も更新を拒否 |
 | AHO の upload | 記録時の世代 | 記録時の論理 Buffer も使用登録 |
 

@@ -107,6 +107,21 @@ namespace VSL_NAMESPACE {
             additional->mark_used(completion);
         retention.commit();
     }
+    void impl::prepare_image_transfer(const CommandBuffer& buffer, const CommandManager& manager, const ImageRef& image,
+                                      const BufferRef& storage, const ResourceUse& extra) {
+        const auto& device = image.owner()->device;
+        if (!buffer.data_ || !buffer.data_->command_pool || !manager.data_ ||
+            buffer.data_->command_pool.owner()->device != device || manager.data_->device != device ||
+            buffer.data_->current_buffer_idx >= buffer.data_->command_buffers.size())
+            throw std::invalid_argument("Image transfer requires commands on the image device");
+
+        // 最初のレイアウト遷移より前に、使用登録と所有者の確保を済ませる。
+        if (const auto& work = buffer.data_->recording_submission)
+            work->resources.reserve(work->resources.size() + 1);
+        record_buffer_use(buffer, {&storage, 1}, extra);
+        retain_image(buffer, image);
+    }
+
     ResourceUseGroup::ResourceUseGroup(size_t bindings, std::shared_ptr<void> owner)
         : _owner(std::move(owner)), _bindings(bindings) {}
     void ResourceUseGroup::require_idle() const {

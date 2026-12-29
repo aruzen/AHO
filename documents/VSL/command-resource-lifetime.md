@@ -32,6 +32,16 @@ command ringの破棄時に使用の終了を確認できない送信は、nativ
 
 独自コマンドは`buffer.retain(owner)`をnative記録より先に呼んでください。Phaseを通さない手動記録ではretainは保持を追加しません。従来どおり呼び出し側でGPU完了まで所有してください。shared_ptrで渡したコマンド自体の保存は行いません。CommandManagerなどをコマンドが所有する場合の循環を避け、使用するリソースを明示的に保持します。
 
+## 画像転送と Buffer の物理世代
+
+`CopyBufferToImage`、`CopyBufferToArrayImage`、`ImageUpload` は構築時の転送元を、`CopyImageToBuffer` と `ImageReadback` は構築時の転送先を保持します。元の変数を再代入してもコマンドの対象は変わりません。コマンド作成時点では CPU 更新が可能です。Phase に記録すると、対象の世代への `Buffer::copy()` と `BufferAccessor::copy()` は使用完了または取消まで拒否されます。
+
+複合コマンドは画像の形式・範囲、Buffer の容量・用途、Device、記録先を検査してから、最初の画像レイアウト遷移の前に使用を登録します。`description()` は使用状態を変更しません。Phase を使わずに直接記録する場合は、呼び出し側が完了まで所有と同期を管理します。取得した mapping の直接操作や GPU 間の同期も引き続き呼び出し側が管理します。
+
+転送用 Buffer の保持は使用終了で解けます。Image は従来どおり Work が破棄されるまで保持します。Image と Buffer が同じ arena にあるときは、Work の保持を一つ残します。その場合も使用状態は物理世代ごとに独立し、使用終了後は arena の回収を待たずに書き込めます。
+
+旧 `command.buffer->backend()` は、アップロードなら `command.source()`、読み戻しなら `command.destination()` に変更してください。`ImageUpload` と `ImageReadback` では内側の `copy` から取得します。所有参照をコマンドより長く使うときは値でコピーしてください。公開型と関数のシグネチャの変更に伴い再ビルドが必要です。
+
 ## 頂点と index の bind
 
 `BindVertexBuffer` と `BindIndexBuffer` は構築時に、`BindVertexBuffer::add` は追加時に物理世代を取得します。その後に元の変数を破棄したり別の Buffer を代入したりしても、コマンドが参照する世代は変わりません。コマンドを保存している間は送信の完了後も再記録用の参照が残ります。

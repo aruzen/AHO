@@ -26,14 +26,17 @@ namespace VSL_NAMESPACE::command {
 
         VSL_NAMESPACE::ImageLayout layout;
         ImageAccessor image;
-        const BufferAccessor* buffer;
         ImageRegion region;
         std::size_t offset = 0;
 
+        const impl::BufferRef& source() const& { return _source; }
+        const impl::BufferRef& source() const&& = delete;
         ImageCopyInfo description() const;
         void invoke(CommandPool pool, CommandBuffer buffer, CommandManager manager);
 
     private:
+        friend struct ImageUpload;
+        void record(CommandBuffer& buffer, const ImageCopyInfo& info) const;
         impl::BufferRef _source;
     };
 
@@ -46,9 +49,10 @@ namespace VSL_NAMESPACE::command {
 
         VSL_NAMESPACE::ImageLayout layout;
         ImageAccessor image;
-        const BufferAccessor* buffer{};
         std::uint32_t target_idx{};
 
+        const impl::BufferRef& source() const& { return _source; }
+        const impl::BufferRef& source() const&& = delete;
         void invoke(CommandPool pool, CommandBuffer buffer, CommandManager manager);
 
     private:

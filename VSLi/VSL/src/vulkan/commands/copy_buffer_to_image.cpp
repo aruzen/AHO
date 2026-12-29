@@ -7,6 +7,7 @@
 #include <VSL/vulkan/commands/copy_buffer_to_image.hpp>
 
 #include "../image_format.hpp"
+#include "../submission.hpp"
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -16,7 +17,7 @@ namespace {
         const VSL_NAMESPACE::ImageAccessor& image, const VSL_NAMESPACE::impl::BufferRef& source,
         VSL_NAMESPACE::ImageLayout layout, VSL_NAMESPACE::ImageRegion region, std::size_t offset) {
         const auto& destination = image.data_;
-        if (!source || !source->buffer || !destination || !destination->image || !destination.owner()->device ||
+        if (!source || !source.owner() || !source->buffer || !destination || !destination.owner() || !destination->image || !destination.owner()->device ||
             source.owner()->device != destination.owner()->device)
             throw std::invalid_argument("Image upload requires valid resources on the same device");
         if (!VSL_NAMESPACE::contain(source->usage, VSL_NAMESPACE::MemoryType::TRANSFER_SOURCE) ||
@@ -52,19 +53,9 @@ namespace {
         return {region, image.get_format(), static_cast<std::size_t>(row_size), byte_size};
     }
 
-    void validate_commands(const VSL_NAMESPACE::ImageAccessor& image, const VSL_NAMESPACE::CommandBuffer& commands,
-                           const VSL_NAMESPACE::CommandManager& manager) {
-        const auto& device = image.data_.owner()->device;
-        if (!commands.data_ || !commands.data_->command_pool || !manager.data_ ||
-            commands.data_->command_pool.owner()->device != device || manager.data_->device != device)
-            throw std::invalid_argument("Image upload requires commands on the same device");
-    }
-
     void record_upload(const VSL_NAMESPACE::ImageAccessor& image, const VSL_NAMESPACE::impl::BufferRef& source,
                        VSL_NAMESPACE::ImageLayout layout, const VSL_NAMESPACE::command::ImageCopyInfo& info,
-                       std::size_t offset, VSL_NAMESPACE::CommandBuffer buffer) {
-        buffer.retain(image.data_.owner());
-        buffer.retain(source.owner());
+                       std::size_t offset, VSL_NAMESPACE::CommandBuffer& buffer) {
         vk::BufferImageCopy region;
         region.bufferOffset = offset;
         region.bufferRowLength = 0;
@@ -85,7 +76,7 @@ VSL_NAMESPACE::command::CopyBufferToImage::CopyBufferToImage(VSL_NAMESPACE::Imag
 
 VSL_NAMESPACE::command::CopyBufferToImage::CopyBufferToImage(ImageAccessor image, const BufferAccessor* buffer,
                                                              ImageLayout layout, ImageRegion region, std::size_t offset)
-    : layout(layout), image(std::move(image)), buffer(buffer), region(region), offset(offset),
+    : layout(layout), image(std::move(image)), region(region), offset(offset),
       _source(buffer ? buffer->backend() : impl::BufferRef{}) {}
 
 VSL_NAMESPACE::command::ImageCopyInfo VSL_NAMESPACE::command::CopyBufferToImage::description() const {
@@ -95,17 +86,21 @@ VSL_NAMESPACE::command::ImageCopyInfo VSL_NAMESPACE::command::CopyBufferToImage:
 void VSL_NAMESPACE::command::CopyBufferToImage::invoke(
     VSL_NAMESPACE::CommandPool pool, VSL_NAMESPACE::CommandBuffer buffer, VSL_NAMESPACE::CommandManager manager) {
     const auto info = description();
-    validate_commands(image, buffer, manager);
+    impl::prepare_image_transfer(buffer, manager, image.data_, _source);
+    record(buffer, info);
+}
+
+void VSL_NAMESPACE::command::CopyBufferToImage::record(CommandBuffer& buffer, const ImageCopyInfo& info) const {
     record_upload(image, _source, layout, info, offset, buffer);
 }
 
 VSL_NAMESPACE::command::CopyBufferToArrayImage::CopyBufferToArrayImage(VSL_NAMESPACE::ImageAccessor image, const VSL_NAMESPACE::BufferAccessor* buffer,
                                                                        VSL_NAMESPACE::ImageLayout layout, std::uint32_t target_idx)
-    : image(std::move(image)), buffer(buffer), layout(layout), target_idx(target_idx), _source(buffer ? buffer->backend() : impl::BufferRef{}) {}
+    : image(std::move(image)), layout(layout), target_idx(target_idx), _source(buffer ? buffer->backend() : impl::BufferRef{}) {}
 
 void VSL_NAMESPACE::command::CopyBufferToArrayImage::invoke(
     VSL_NAMESPACE::CommandPool pool, VSL_NAMESPACE::CommandBuffer buffer, VSL_NAMESPACE::CommandManager manager) {
     const auto info = describe_upload(image, _source, layout, ImageRegion{.layer = target_idx}, 0);
-    validate_commands(image, buffer, manager);
+    impl::prepare_image_transfer(buffer, manager, image.data_, _source);
     record_upload(image, _source, layout, info, 0, buffer);
 }

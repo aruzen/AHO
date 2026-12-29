@@ -6,7 +6,7 @@ namespace VSL_NAMESPACE::command {
     // レンダーパスの外で使う。送信と完了待ちは呼び出し側で行う。
     // Phaseに記録すると画像と転送先を送信側が保持する。直接記録する場合は呼び出し側で保持する。
     struct ImageReadback : public Command {
-        ImageReadback(BufferAccessor* destination, ImageAccessor image, ImageLayout current_layout,
+        ImageReadback(const BufferAccessor* destination, ImageAccessor image, ImageLayout current_layout,
                       ImageRegion region = {});
         ImageReadback(impl::BufferRef destination, ImageAccessor image,
                       ImageLayout current_layout, ImageRegion region = {});

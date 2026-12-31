@@ -67,13 +67,13 @@ namespace {
         EXPECT_EQ(bundle.plan().totals().descriptors, 11u);
         EXPECT_EQ(bundle.plan().totals().payload_bytes, 72u);
         EXPECT_EQ(descriptors.allocations, bundle.plan().totals().descriptor_sets);
-        std::array<std::shared_ptr<vsl::impl::BufferImpl>, 3> local, shared;
+        std::array<vsl::impl::BufferRef, 3> local, shared;
         std::array<std::shared_ptr<vsl::impl::GraphicResourceImpl>, 3> local_sets, shared_sets;
         for (size_t slot = 0; slot < 3; ++slot) {
             auto phase = manager.start_phase<vsl::ComputePhase>();
             const auto& frame = bundle.get(phase);
-            local[slot] = frame.buffer<2, 0>().backend().data_;
-            shared[slot] = frame.buffer<2, 1>().backend().data_;
+            local[slot] = frame.buffer<2, 0>().backend().backend();
+            shared[slot] = frame.buffer<2, 1>().backend().backend();
             local_sets[slot] = frame.set<2>().backend().data_;
             shared_sets[slot] = frame.set<5>().backend().data_;
             auto buffer = frame.buffer<2, 3>().backend();
@@ -94,6 +94,35 @@ namespace {
         EXPECT_NE(local_sets[0], local_sets[1]);
         EXPECT_EQ(shared_sets[0], shared_sets[1]);
         EXPECT_EQ(shared_sets[1], shared_sets[2]);
+    }
+
+    TEST_F(TypedBundleVulkanIntegrationTest, BuffersOfOneScopeShareOneArenaOwner) {
+        auto manager = make_manager().independent(2);
+        CountingManager descriptors(device);
+        Bundle bundle(manager, descriptors, sizes());
+        initialize_shared(bundle);
+        std::array<std::shared_ptr<vsl::impl::ResourceHeader>, 2> frames, shared;
+        for (size_t slot = 0; slot < 2; ++slot) {
+            auto phase = manager.start_phase<vsl::ComputePhase>();
+            const auto& frame = bundle.get(phase);
+            const auto& local = frame.buffer<2, 0>().backend().backend();
+            const auto& runtime = frame.buffer<2, 3>().backend().backend();
+            // フレームごとのBufferは別の実体で、同じフレームのarenaを共有する。
+            EXPECT_NE(local.get(), runtime.get());
+            EXPECT_EQ(local.owner(), runtime.owner());
+            const auto& bias = frame.buffer<2, 1>().backend().backend();
+            const auto& first = frame.buffer<5, 0, 0>().backend().backend();
+            const auto& second = frame.buffer<5, 0, 1>().backend().backend();
+            EXPECT_EQ(bias.owner(), first.owner());
+            EXPECT_EQ(first.owner(), second.owner());
+            EXPECT_NE(local.owner(), bias.owner());
+            frames[slot] = local.owner();
+            shared[slot] = bias.owner();
+            phase.cancel();
+            manager.get_buffer().next();
+        }
+        EXPECT_NE(frames[0], frames[1]);
+        EXPECT_EQ(shared[0], shared[1]);
     }
 
     TEST_F(TypedBundleVulkanIntegrationTest, AutomaticallyConnectedSparseSetsAndArraysReachTheShaderAcrossSlotReuse) {
@@ -200,12 +229,12 @@ namespace {
         using External = t::ResourceAllocationSchema<Textures, t::ExternalAllocation<1, 2>>;
         auto manager = make_manager().independent(3);
         CountingManager descriptors(device);
-        std::weak_ptr<vsl::impl::ImageImpl> owner;
+        std::weak_ptr<vsl::impl::ResourceHeader> owner;
         auto bundle = [&] {
             vsl::Image<vsl::ImageType::SAMPLED> first(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
             vsl::Image<vsl::ImageType::SAMPLED> second(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
             vsl::Sampler sampler(device, vsl::SamplingMode::NEAREST, vsl::EdgeMode::CLAMP_TO_EDGE);
-            owner = second.data_;
+            owner = second.data_.owner();
             return t::TypedResourceBundle<External>(manager, descriptors,
                                                     t::external_resource<1, 2>(std::array{t::TypedTexture(first, sampler), t::TypedTexture(second, sampler)}));
         }();
@@ -231,12 +260,12 @@ namespace {
     TEST_F(TypedBundleVulkanIntegrationTest, MoveAndContainerDestructionPreserveTheActiveFrameOwners) {
         auto manager = make_manager().independent(1);
         CountingManager descriptors(device);
-        std::weak_ptr<vsl::impl::BufferImpl> owner;
+        std::weak_ptr<vsl::impl::ResourceHeader> owner;
         {
             auto phase = manager.start_phase<vsl::ComputePhase>();
             {
                 Bundle original(manager, descriptors, sizes());
-                owner = original.get(phase).buffer<2, 0>().backend().data_;
+                owner = original.get(phase).buffer<2, 0>().backend().backend().owner();
                 auto moved = std::move(original);
                 EXPECT_THROW(original.get(phase), std::logic_error);
                 EXPECT_NO_THROW(moved.get(phase));

@@ -71,6 +71,11 @@
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <Import Project="..\Windows.props" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(VSL_HOME)\src\private</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
@@ -140,6 +145,17 @@
     <ClInclude Include="VSL\include\VSL\vulkan\commands\copy_buffer.hpp" />
     <ClCompile Include="VSL\src\vulkan\commands\image_upload.cpp" />
     <ClCompile Include="VSL\src\vulkan\commands\copy_buffer.cpp" />
+    <ClInclude Include="VSL\src\private\VSL\operation\buffer_ops.hpp" />
+    <ClInclude Include="VSL\src\private\VSL\operation\submission_ops.hpp" />
+    <ClInclude Include="VSL\src\private\VSL\operation\descriptor_ops.hpp" />
+    <ClInclude Include="VSL\src\private\VSL\operation\shader_ops.hpp" />
+    <ClInclude Include="VSL\src\private\VSL\operation\render_pass_ops.hpp" />
+    <ClInclude Include="VSL\src\private\VSL\operation\pipeline_ops.hpp" />
+    <ClInclude Include="VSL\src\private\VSL\operation\sync_ops.hpp" />
+    <ClInclude Include="VSL\src\private\VSL\lifetime\resource_arena.hpp" />
+    <ClInclude Include="VSL\src\private\VSL\lifetime\buffer_placement.hpp" />
+    <ClInclude Include="VSL\src\vulkan\submission.hpp" />
+    <ClInclude Include="VSL\src\private\VSL\operation\image_ops.hpp" />
     <ClInclude Include="VSL\include\VSL\concepts.hpp" />
     <ClInclude Include="VSL\include\VSL\consteval_string.hpp" />
     <ClInclude Include="VSL\include\VSL\define.hpp" />
@@ -163,6 +179,7 @@
     <ClInclude Include="VSL\include\VSL\utils\typed_resource_bundle.hpp" />
     <ClInclude Include="VSL\include\VSL\utils\typed_resource_bundle_detail.hpp" />
     <ClInclude Include="VSL\include\VSL\utils\typed_frame_resources.hpp" />
+    <ClInclude Include="VSL\include\VSL\utils\typed_buffer_placement.hpp" />
     <ClInclude Include="VSL\include\VSL\utils\typed_shader.hpp" />
     <ClInclude Include="VSL\include\VSL\utils\typed_resources.hpp" />
     <ClInclude Include="VSL\include\VSL\utils\typed_descriptor_schema.hpp" />
@@ -239,6 +256,16 @@
     <ClCompile Include="VSL\src\utils\typed_block_validation.cpp" />
     <ClCompile Include="VSL\src\utils\string.cpp" />
     <ClCompile Include="VSL\src\vulkan\buffer.cpp" />
+    <ClCompile Include="VSL\src\operation\buffer_ops.cpp" />
+    <ClCompile Include="VSL\src\operation\submission_ops.cpp" />
+    <ClCompile Include="VSL\src\operation\descriptor_ops.cpp" />
+    <ClCompile Include="VSL\src\operation\shader_ops.cpp" />
+    <ClCompile Include="VSL\src\operation\render_pass_ops.cpp" />
+    <ClCompile Include="VSL\src\operation\pipeline_ops.cpp" />
+    <ClCompile Include="VSL\src\operation\sync_ops.cpp" />
+    <ClCompile Include="VSL\src\lifetime\resource_arena.cpp" />
+    <ClCompile Include="VSL\src\vulkan\submission.cpp" />
+    <ClCompile Include="VSL\src\operation\image_ops.cpp" />
     <ClCompile Include="VSL\src\vulkan\command.cpp" />
     <ClCompile Include="VSL\src\vulkan\resource_use.cpp" />
     <ClCompile Include="VSL\src\utils\typed_buffer_view.cpp" />
@@ -287,6 +314,7 @@
     <ClCompile Include="VSL\src\vulkan\vulkan.cpp" />
     <ClCompile Include="VSL\src\window.cpp" />
     <ClCompile Include="VSL\src\utils\typed_frame_resources.cpp" />
+    <ClCompile Include="VSL\src\utils\typed_buffer_placement.cpp" />
     <ClCompile Include="VSL\src\utils\typed_resource_bundle.cpp" />
     <ClCompile Include="VSL\src\window_plugin.cpp" />
   </ItemGroup>

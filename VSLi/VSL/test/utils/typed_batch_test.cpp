@@ -100,14 +100,14 @@ namespace {
         using Set = t::DescriptorSet<1, t::UniformBinding<4, Layout, vsl::ShaderFlag::VERTEX>>;
         using Resources = t::ResourceSchema<Set>;
         using Push = t::PushSchema<t::PushRange<Layout, vsl::ShaderFlag::VERTEX, 16>>;
-        std::weak_ptr<vsl::impl::BufferImpl> owner;
+        std::weak_ptr<vsl::impl::ResourceHeader> owner;
         auto batch = [&] {
             auto plain = make_typed();
             auto typed = make_typed<Empty, Resources, Push>("typed_push_resources.vert.spv");
             auto alternate = make_typed<Empty, Resources, Push>("typed_push_resources.vert.spv");
             const Tint half{{.125f, .25f, .375f, 0}};
             t::TypedUniformBuffer<Layout> uniform(device, half);
-            owner = uniform.backend().data_;
+            owner = uniform.backend().backend().owner();
             vsl::GraphicResourceManager manager(device);
             t::TypedDescriptorSet<Set::Layout> set(device, manager);
             set.write<4>(uniform);

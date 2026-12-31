@@ -338,7 +338,7 @@ namespace {
             ContextStorage(ContextStorage&&) = default;
             ContextStorage(const ContextStorage&) = delete;
             ~ContextStorage() override {
-                if (data_ && context.expired())
+                if (static_cast<bool>(*this) && context.expired())
                     *destroyed_without_context = true;
             }
         };

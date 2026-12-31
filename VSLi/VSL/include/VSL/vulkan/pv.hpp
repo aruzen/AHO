@@ -13,6 +13,7 @@ namespace VSL_NAMESPACE::impl {
     struct CommandImpl;
     struct CommandManagerImpl;
     struct SubmissionImpl;
+    struct SubmissionWork;
     struct SurfaceImpl;
     struct SwapchainImpl;
     struct ViewImpl;
@@ -25,7 +26,9 @@ namespace VSL_NAMESPACE::impl {
     struct SemaphoreImpl;
     struct FenceImpl;
     struct SynchroManagerImpl;
+    struct ResourceHeader;
     struct BufferImpl;
+    class BufferRef;
     struct ResourceBindingLayoutImpl;
     struct GraphicResourcePoolImpl;
     struct GraphicResourceManagerImpl;

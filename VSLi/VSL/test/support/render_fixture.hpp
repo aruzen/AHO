@@ -34,8 +34,7 @@ namespace vsl_test {
         if (!host_coherent_available())
             GTEST_SKIP() << "Host coherent memory unavailable";
         color.emplace(device, WIDTH, HEIGHT, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
-        description.data_ = std::make_shared<vsl::impl::SwapchainImpl>();
-        description.data_->device = device.data_;
+        description.data_ = vsl_test::metadata_swapchain(device);
         description.data_->extent = description.data_->swap_chain_extent = vk::Extent2D{WIDTH, HEIGHT};
         description.data_->image_count = 1;
         description.data_->swap_chain_image_format = vk::Format::eR8G8B8A8Unorm;
@@ -105,7 +104,7 @@ namespace vsl_test {
         framebuffer.reset();
         pass.reset();
         description.images.clear();
-        description.data_.reset();
+        description.data_ = {};
         color.reset();
         VulkanIntegrationTest::TearDown();
     }

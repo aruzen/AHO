@@ -66,6 +66,8 @@ namespace VSL_NAMESPACE::graphic_resource {
      */
     struct BindingLayout {
         BindingLayout(LogicalDeviceAccessor device, Type binding_type, ShaderFlag shader_type);
+        // arenaなどに配置済みの実体を受け取る。実体・owner・親Deviceのいずれかが空ならstd::invalid_argument。
+        explicit BindingLayout(impl::BindingLayoutRef storage);
 
         BindingLayout(LogicalDeviceAccessor device, size_t binding, Type binding_type, ShaderFlag shader_type,
                       size_t amount = 1);
@@ -76,7 +78,8 @@ namespace VSL_NAMESPACE::graphic_resource {
 
         [[nodiscard]] std::vector<BindingPoint> get_binding_points() const;
 
-        std::shared_ptr<impl::ResourceBindingLayoutImpl> data_;
+        // 解決済みの実体と所有単位。親Deviceはowner()->deviceから得る。
+        impl::BindingLayoutRef data_;
     };
 
     struct ManagerInterface;

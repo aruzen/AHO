@@ -1,5 +1,6 @@
 #include <VSL/vulkan/commands/bind_pipe_line.hpp>
 #include <VSL/vulkan/_pimpls.hpp>
+#include <VSL/operation/pipeline_ops.hpp>
 
 VSL_NAMESPACE::command::BindPipeline::BindPipeline(PipelineAccessor pipeline) : pipeline(pipeline) {}
 
@@ -8,6 +9,6 @@ VSL_NAMESPACE::PipelineAccessor VSL_NAMESPACE::command::BindPipeline::get_pipeli
 }
 
 void VSL_NAMESPACE::command::BindPipeline::invoke(CommandPool pool, CommandBuffer buffer, CommandManager manager) {
-    buffer.retain(pipeline.data_);
-    buffer.data_->command_buffers[buffer.get_current_buffer_idx()].bindPipeline(pipeline.data_->bind_point, pipeline.data_->pipeline);
+    buffer.retain(pipeline.data_.owner());
+    operation::bind_pipeline(*pipeline.data_, buffer.data_->command_buffers[buffer.get_current_buffer_idx()]);
 }

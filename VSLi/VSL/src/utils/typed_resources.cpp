@@ -23,7 +23,7 @@ namespace VSL_NAMESPACE::typed::detail {
                 owners.push_back(value.use.owner);
             if (point.binding_type == UNIFORM_BUFFER || point.binding_type == STORAGE_BUFFER) {
                 const auto usage = point.binding_type == UNIFORM_BUFFER ? MemoryType::UNIFORM_BUFFER : MemoryType::STORAGE_BUFFER;
-                if (!value.buffer || value.buffer->device != device || !contain(value.buffer->usage, usage))
+                if (!value.buffer || value.buffer.owner()->device != device || !contain(value.buffer->usage, usage))
                     throw std::invalid_argument("Typed descriptor buffer device/usage mismatch");
                 if (!value.bytes || value.offset > value.buffer->requirement_size || value.bytes > value.buffer->requirement_size - value.offset)
                     throw std::out_of_range("Typed descriptor buffer range mismatch");
@@ -35,22 +35,22 @@ namespace VSL_NAMESPACE::typed::detail {
                 if (alignment && value.offset % alignment)
                     throw std::invalid_argument("Typed descriptor buffer offset violates device alignment");
                 buffers.push_back({value.buffer->buffer, value.offset, value.bytes});
-                owners.push_back(value.buffer);
+                owners.push_back(value.buffer.owner());
             } else {
                 vk::DescriptorImageInfo info{};
                 if (point.binding_type != SAMPLER) {
                     const auto usage = point.binding_type == STORAGE_IMAGE ? ImageType::STORAGE : ImageType::SAMPLED;
-                    if (!value.image || value.image->device != device || !contain(value.image->usage, usage))
+                    if (!value.image || value.image.owner()->device != device || !contain(value.image->usage, usage))
                         throw std::invalid_argument("Typed descriptor image device/usage mismatch");
                     info.imageView = value.image->view;
                     info.imageLayout = point.binding_type == STORAGE_IMAGE ? vk::ImageLayout::eGeneral : vk::ImageLayout::eShaderReadOnlyOptimal;
-                    owners.push_back(value.image);
+                    owners.push_back(value.image.owner());
                 }
                 if (point.binding_type == SAMPLER || point.binding_type == COMBINED_IMAGE_SAMPLER) {
-                    if (!value.sampler || value.sampler->device != device)
+                    if (!value.sampler || value.sampler.owner()->device != device)
                         throw std::invalid_argument("Typed descriptor sampler device mismatch");
                     info.sampler = value.sampler->sampler;
-                    owners.push_back(value.sampler);
+                    owners.push_back(value.sampler.owner());
                 }
                 images.push_back(info);
             }
@@ -67,7 +67,7 @@ namespace VSL_NAMESPACE::typed::detail {
     }
 
     void inject_resource_schema(PipelineLayoutEditAccessor layout, std::span<const DescriptorRequirement> requirements, std::uint32_t set_count) {
-        const auto device = layout.data_->device;
+        const auto device = layout.data_.owner()->device;
         if (set_count > device->parent_device->device.getProperties().limits.maxBoundDescriptorSets)
             throw std::out_of_range("Typed descriptor set exceeds the device limit");
         std::vector<graphic_resource::BindingLayout> sets;
@@ -84,7 +84,7 @@ namespace VSL_NAMESPACE::typed::detail {
 
     void validate_resource_schema(PipelineLayoutAccessor layout, std::span<const DescriptorRequirement> requirements) {
         for (const auto& shader : layout.data_->info->shaders) {
-            if (shader->device != layout.data_->device)
+            if (shader.owner()->device != layout.data_.owner()->device)
                 throw std::invalid_argument("Typed shader/pipeline device mismatch");
             const auto stage = ShaderType(shader->shader_stage_create_info.stage);
             utils::SPIRVReflector reflection({}, std::span<const std::uint32_t>(shader->code), shader->name, stage);

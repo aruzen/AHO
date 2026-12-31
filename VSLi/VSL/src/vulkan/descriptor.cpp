@@ -1,6 +1,8 @@
 //
 // Created by morimoto_hibiki on 2025/06/09.
 //
+#include <VSL/lifetime/direct.hpp>
+#include <VSL/operation/descriptor_ops.hpp>
 #include <VSL/define.hpp>
 
 #include <VSL/vulkan/_pimpls.hpp>
@@ -20,7 +22,7 @@ namespace {
     }
     void validate_layout(const std::shared_ptr<VSL_NAMESPACE::impl::GraphicResourcePoolImpl>& pool,
                          const VSL_NAMESPACE::graphic_resource::BindingLayout& layout) {
-        if (!layout.data_ || layout.data_->device != pool->device)
+        if (!layout.data_ || layout.data_.owner()->device != pool->device)
             throw std::invalid_argument("Descriptor layout device mismatch");
     }
     void validate_resource(const std::shared_ptr<VSL_NAMESPACE::impl::GraphicResourceImpl>& resource) {
@@ -34,43 +36,32 @@ VSL_NAMESPACE::graphic_resource::BindingLayout::BindingLayout(VSL_NAMESPACE::Log
                                                               VSL_NAMESPACE::ShaderFlag shader_type)
     : BindingLayout(device, 0, binding_type, shader_type, 1) {}
 
-VSL_NAMESPACE::graphic_resource::BindingLayout::BindingLayout(LogicalDeviceAccessor device, size_t binding,
-                                                              Type binding_type, ShaderFlag shader_type, size_t amount) {
-    data_ = std::make_shared<impl::ResourceBindingLayoutImpl>();
-    data_->device = device.data_;
-
-    data_->layout_bindings.resize(1);
-    data_->layout_bindings[0].binding = binding == size_t(-1) || binding == UINT32_MAX ? 0 : binding;
-    data_->layout_bindings[0].descriptorType = (vk::DescriptorType)binding_type;
-    data_->layout_bindings[0].stageFlags = (vk::ShaderStageFlagBits)shader_type;
-    data_->layout_bindings[0].descriptorCount = amount;
-
-    vk::DescriptorSetLayoutCreateInfo layout_create_info;
-    layout_create_info.bindingCount = 1;
-    layout_create_info.pBindings = data_->layout_bindings.data();
-
-    data_->layout = device.data_->device.createDescriptorSetLayout(layout_create_info);
+VSL_NAMESPACE::graphic_resource::BindingLayout::BindingLayout(impl::BindingLayoutRef storage) : data_(std::move(storage)) {
+    // 実体と所有単位・親Deviceの両方が必要。ownerのない参照は確保時にDeviceを解決できない。
+    if (!data_ || !data_->layout || !data_.owner() || !data_.owner()->device)
+        throw std::invalid_argument("Placed descriptor layout requires an entity, an owner and a device");
 }
+
+VSL_NAMESPACE::graphic_resource::BindingLayout::BindingLayout(LogicalDeviceAccessor device, size_t binding,
+                                                              Type binding_type, ShaderFlag shader_type, size_t amount)
+    : BindingLayout(device, std::vector<BindingPoint>{{binding == size_t(-1) || binding == UINT32_MAX ? 0u : static_cast<std::uint32_t>(binding),
+                                                       binding_type, shader_type, static_cast<std::uint32_t>(amount)}}) {}
 
 VSL_NAMESPACE::graphic_resource::BindingLayout::BindingLayout(VSL_NAMESPACE::LogicalDeviceAccessor device,
                                                               const std::vector<BindingPoint>& points) {
-    data_ = std::make_shared<impl::ResourceBindingLayoutImpl>();
-    data_->device = device.data_;
-
-    data_->layout_bindings.resize(points.size());
+    if (!device.data_ || !device.data_->device)
+        throw std::invalid_argument("Descriptor layout requires a device");
+    std::vector<vk::DescriptorSetLayoutBinding> bindings(points.size());
     for (size_t i = 0; i < points.size(); i++) {
         auto& point = points[i];
-        data_->layout_bindings[i].binding = point.binding == (std::uint32_t)-1 ? (std::uint32_t)i : point.binding;
-        data_->layout_bindings[i].descriptorType = (vk::DescriptorType)point.binding_type;
-        data_->layout_bindings[i].stageFlags = (vk::ShaderStageFlagBits)point.shader_type;
-        data_->layout_bindings[i].descriptorCount = point.amount;
+        bindings[i].binding = point.binding == (std::uint32_t)-1 ? (std::uint32_t)i : point.binding;
+        bindings[i].descriptorType = (vk::DescriptorType)point.binding_type;
+        bindings[i].stageFlags = (vk::ShaderStageFlagBits)point.shader_type;
+        bindings[i].descriptorCount = point.amount;
     }
-
-    vk::DescriptorSetLayoutCreateInfo layout_create_info;
-    layout_create_info.bindingCount = data_->layout_bindings.size();
-    layout_create_info.pBindings = data_->layout_bindings.data();
-
-    data_->layout = data_->device->device.createDescriptorSetLayout(layout_create_info);
+    // 親Deviceを持つheaderと実体1つを1回の確保で作る。初期化の失敗は同じrecipeで回収する。
+    auto placed = lifetime::make_direct<impl::ResourceBindingLayoutImpl, operation::BindingLayoutRecipe>(impl::ResourceHeader{device.data_}, std::move(bindings));
+    data_ = impl::BindingLayoutRef(*placed.value, std::move(placed.owner));
 }
 
 VSL_NAMESPACE::graphic_resource::BindingLayout::BindingLayout(LogicalDeviceAccessor device,
@@ -89,10 +80,6 @@ std::vector<VSL_NAMESPACE::graphic_resource::BindingPoint> VSL_NAMESPACE::graphi
         result[i].amount = binding.descriptorCount;
     }
     return result;
-}
-
-VSL_NAMESPACE::impl::ResourceBindingLayoutImpl::~ResourceBindingLayoutImpl() {
-    device->device.destroyDescriptorSetLayout(layout);
 }
 
 VSL_NAMESPACE::graphic_resource::ManagerInterface* VSL_NAMESPACE::graphic_resource::Pool::get_manager() {
@@ -195,9 +182,10 @@ VSL_NAMESPACE::graphic_resource::Pool VSL_NAMESPACE::graphic_resource::Resource:
 void VSL_NAMESPACE::graphic_resource::Resource::update(VSL_NAMESPACE::BufferAccessor* buffer, size_t binding, std::optional<Type> type,
                                                        size_t offset, std::optional<size_t> size) {
     validate_resource(data_);
-    if (!buffer || !buffer->data_ || buffer->data_->device != data_->pool->device)
+    if (!buffer || !buffer->backend() || buffer->backend().owner()->device != data_->pool->device)
         throw std::invalid_argument("Descriptor buffer device mismatch");
-    const auto buffer_size = buffer->data_->requirement_size;
+    const auto storage = buffer->backend();
+    const auto buffer_size = storage->requirement_size;
     if (offset >= buffer_size)
         throw VSL_NAMESPACE::exceptions::RuntimeException("BufferRange", "Buffer descriptor range starts outside the buffer");
     const vk::DeviceSize range = size ? *size : buffer_size - offset;
@@ -205,7 +193,7 @@ void VSL_NAMESPACE::graphic_resource::Resource::update(VSL_NAMESPACE::BufferAcce
         throw VSL_NAMESPACE::exceptions::RuntimeException("BufferRange", "Buffer descriptor range is empty or exceeds the buffer");
 
     vk::DescriptorBufferInfo buffer_info;
-    buffer_info.buffer = buffer->data_->buffer;
+    buffer_info.buffer = storage->buffer;
     buffer_info.offset = offset;
     buffer_info.range = range;
 
@@ -231,14 +219,14 @@ void VSL_NAMESPACE::graphic_resource::Resource::update(VSL_NAMESPACE::BufferAcce
     descriptor_write.pImageInfo = nullptr;       // Optional
     descriptor_write.pTexelBufferView = nullptr; // Optional
 
-    auto owners = std::vector<std::shared_ptr<void>>{buffer->data_};
+    auto owners = std::vector<std::shared_ptr<void>>{storage.owner()};
     data_->bindings[static_cast<std::uint32_t>(binding)] = std::move(owners);
     data_->pool->device->device.updateDescriptorSets({descriptor_write}, {});
 }
 
 void VSL_NAMESPACE::graphic_resource::Resource::update(VSL_NAMESPACE::ImageAccessor image, size_t binding, std::optional<Type> type) {
     validate_resource(data_);
-    if (!image.data_ || image.data_->device != data_->pool->device)
+    if (!image.data_ || image.data_.owner()->device != data_->pool->device)
         throw std::invalid_argument("Descriptor image device mismatch");
     vk::DescriptorImageInfo image_info;
     image_info.imageView = image.data_->view;
@@ -269,19 +257,19 @@ found_type:
     descriptor_write.pImageInfo = &image_info;
     descriptor_write.pTexelBufferView = nullptr; // Optional
 
-    data_->bindings[static_cast<std::uint32_t>(binding)] = {image.data_};
+    data_->bindings[static_cast<std::uint32_t>(binding)] = {image.data_.owner()};
     data_->pool->device->device.updateDescriptorSets({descriptor_write}, {});
 }
 
 void VSL_NAMESPACE::graphic_resource::Resource::update(VSL_NAMESPACE::ImageAccessor image, SamplerAccessor sampler,
                                                        size_t binding, std::optional<Type> type) {
     validate_resource(data_);
-    if (!image.data_ || image.data_->device != data_->pool->device)
+    if (!image.data_ || image.data_.owner()->device != data_->pool->device)
         throw std::invalid_argument("Descriptor image device mismatch");
     vk::DescriptorImageInfo image_info;
     image_info.imageView = image.data_->view;
     image_info.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-    if (!sampler.data_ || sampler.data_->device != data_->pool->device)
+    if (!sampler.data_ || sampler.data_.owner()->device != data_->pool->device)
         throw std::invalid_argument("Descriptor sampler device mismatch");
     image_info.sampler = sampler.data_->sampler;
 
@@ -310,7 +298,7 @@ found_type:
     descriptor_write.pImageInfo = &image_info;
     descriptor_write.pTexelBufferView = nullptr; // Optional
 
-    data_->bindings[static_cast<std::uint32_t>(binding)] = {image.data_, sampler.data_};
+    data_->bindings[static_cast<std::uint32_t>(binding)] = {image.data_.owner(), sampler.data_.owner()};
     data_->pool->device->device.updateDescriptorSets({descriptor_write}, {});
 }
 

@@ -1,0 +1,87 @@
+#pragma once
+#include <VSL/vulkan/_pimpls.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+// 送信の結果とWorkの保持を扱う内部処理。
+// 同期の観測で結果を確定し、phase・ring・結果の状態を公開してから、寿命の処理で使用完了の保持を解放する。
+namespace VSL_NAMESPACE::impl {
+    // 記録中のWorkへ、使用の終了で回収する保持を登録する。
+    // 領域の予約と記録中の検証を登録とnative記録より前に行い、commitしない登録は破棄時に取り消す。
+    // Phaseを通さない手動記録では保持を追加しない。
+    class CompletionRetention {
+        std::shared_ptr<SubmissionWork> _work;
+        std::size_t _restore = 0;
+        std::size_t _reserved = 0;
+        bool _committed = false;
+
+    public:
+        CompletionRetention(const CommandBuffer& buffer, std::size_t owners);
+        ~CompletionRetention();
+        CompletionRetention(const CompletionRetention&) = delete;
+        CompletionRetention& operator=(const CompletionRetention&) = delete;
+        // Workが同じcontrol blockを保持済みなら追加しない。
+        void add(std::shared_ptr<void> owner);
+        void commit() noexcept { _committed = true; }
+    };
+
+    // 複数の送信を観測してから、それらが使うnative objectを変更する操作の所有snapshot。
+    // 観測の前に所有を確保し、確定した使用完了の保持は、呼び出し側の変更を終えた破棄時に解放する。
+    class SubmissionSnapshot {
+        std::vector<std::shared_ptr<SubmissionWork>> _works;
+
+    public:
+        SubmissionSnapshot() = default;
+        ~SubmissionSnapshot();
+        SubmissionSnapshot(const SubmissionSnapshot&) = delete;
+        SubmissionSnapshot& operator=(const SubmissionSnapshot&) = delete;
+        void add(std::shared_ptr<SubmissionWork> work);
+        // fenceのslotで追跡している送信を加える。
+        void track(const FenceImpl& fence, std::size_t index);
+        // blockせずに観測して結果を保存する。観測のエラーは例外にする。
+        void observe();
+        // device全体の完了を待った結果で、各送信の使用の終了を確定して結果を保存する。保持は破棄時に解放する。
+        void settle_device_idle(vk::Result idle) noexcept;
+        // 使用の終了を確認できない送信があれば、変更の前にlogic_errorで拒否する。
+        void require_unused(const char* message) const;
+    };
+
+    std::shared_ptr<SubmissionWork> make_submission_work(std::shared_ptr<LogicalDeviceImpl> device);
+
+    // GPUがWorkの実体を使い得るか。投入済み、または投入の成否が不明な間はtrue。
+    bool in_use(const SubmissionWork& work) noexcept;
+
+    // queueへの投入結果を使用状態へ分類する。
+    SubmissionUse submitted_use(vk::Result result) noexcept;
+    // 投入結果を保存する。投入されなかった場合は結果を取消にする。記録の無効化は呼び出し側が先に行う。
+    void save_submit_result(SubmissionWork& work, SubmissionUse use) noexcept;
+    // 記録を取り消し、結果を取消にする。記録の無効化は呼び出し側が先に行う。
+    void cancel_submission(SubmissionWork& work) noexcept;
+    // 使用を終えたWorkから使用完了の保持を外して破棄する。記録中・使用中のWorkでは何もしない。
+    // deleterが観測や変更を行い得るため、phase・ring・結果の状態を公開した後で呼ぶ。
+    void release_completion_resources(SubmissionWork& work) noexcept;
+
+    // fenceを照会し、完了またはdevice lostを確定する。timeoutが0、または投入の成否が不明ならblockしない。
+    // 観測のエラーはそのまま返し、結果と保持を変えない。Deviceへ預けたWorkは、確定した時点で登録を外す。
+    // 保持は解放しないため、呼び出し側がWorkを所有したまま呼ぶ。
+    vk::Result observe_submission(SubmissionWork& work, std::uint64_t timeout) noexcept;
+    // 観測のエラーを例外にする。
+    void require_observed(vk::Result result);
+    // 結果を観測して保存し、確定した保持を解放してから同じ結果の状態を返す。
+    // 呼び出し側のreceiverを再読しないよう、観測する結果の所有を受け取る。
+    Completion::Status observe_result(std::shared_ptr<SubmissionImpl> result, std::uint64_t timeout);
+    // command bufferとfenceの再利用・破棄の前に、GPUの使用が終わるまで待つ。保持は解放しない。
+    // fenceで確認できない場合はdevice全体の完了で確かめ、確認できなければfalseを返す。
+    bool wait_until_unused(SubmissionWork& work) noexcept;
+
+    // 所有者を失う時点で使用の終了を確認できないWorkを、Deviceのunresolvedへ預ける。確保を行わない。
+    // native command bufferとpoolは、呼び出し側が先にWorkへ移す。
+    void retain_unresolved(std::shared_ptr<SubmissionWork> work) noexcept;
+    // device全体の完了を待った結果で、預けたWorkの使用の終了を確定し、確定したものを回収する。
+    void collect_unresolved(LogicalDeviceImpl& device, vk::Result idle) noexcept;
+    // 預けているWorkの数。
+    std::size_t unresolved_count(LogicalDeviceImpl& device) noexcept;
+} // namespace VSL_NAMESPACE::impl

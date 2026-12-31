@@ -1,6 +1,7 @@
 #pragma once
 #include "../define.hpp"
 #include "pv.hpp"
+#include "buffer_and_image_accessor.hpp"
 
 #include <memory>
 #include <map>
@@ -10,17 +11,20 @@
 
 namespace VSL_NAMESPACE {
     struct SemaphoreHolder {
-        std::shared_ptr<impl::SemaphoreImpl> data_;
+        // 解決済みの実体と所有単位。親Deviceはowner()->deviceから得る。
+        impl::SemaphoreRef data_;
 
         std::size_t size() const;
         void destroy();
     };
 
     struct FenceHolder {
-        std::shared_ptr<impl::FenceImpl> data_;
+        // 解決済みの実体と所有単位。親Deviceはowner()->deviceから得る。
+        impl::FenceRef data_;
 
         bool wait(std::uint64_t timeout_ns = UINT64_MAX);
         bool wait(std::uint32_t target_idx, std::uint64_t timeout_ns = UINT64_MAX);
+        // 追跡中の送信の終了を確認できなければ、fenceを変更せずにstd::logic_errorを送出する。
         void reset();
         void reset(std::uint32_t target_idx);
         void destroy();

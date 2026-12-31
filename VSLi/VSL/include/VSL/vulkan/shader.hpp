@@ -3,6 +3,7 @@
 #include "../consteval_string.hpp"
 #include "../utils/string.hpp"
 #include "pv.hpp"
+#include "buffer_and_image_accessor.hpp"
 
 #include <filesystem>
 #include <functional>
@@ -55,7 +56,8 @@ namespace VSL_NAMESPACE {
     };
 
     struct ShaderAccessor {
-        std::shared_ptr<VSL_NAMESPACE::impl::ShaderImpl> data_;
+        // 解決済みの実体と所有単位。親Deviceはowner()->deviceから得る。
+        VSL_NAMESPACE::impl::ShaderRef data_;
     };
 
     template<VSL_NAMESPACE::ShaderType type = ShaderType::VERTEX>

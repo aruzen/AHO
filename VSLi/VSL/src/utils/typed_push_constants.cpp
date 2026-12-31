@@ -53,7 +53,7 @@ namespace VSL_NAMESPACE::typed::detail {
     }
     void invoke_push_values(PipelineAccessor pipeline, CommandBuffer buffer, std::span<const PushRequirement> requirements, std::span<const std::byte> values) {
         validate_push_values(requirements, values);
-        buffer.retain(pipeline.data_);
+        buffer.retain(pipeline.data_.owner());
         const auto& layout = pipeline.data_->layout;
         const auto& info = layout->info->pipeline_layout;
         const std::span native_ranges(info.pPushConstantRanges, info.pushConstantRangeCount);

@@ -69,6 +69,8 @@ namespace VSL_NAMESPACE {
 
     protected:
         Completion completion_;
+        // 送信が使用する実体の保持。送信後はcommand ringのslotも所有する。
+        std::shared_ptr<impl::SubmissionWork> work;
         std::uint32_t signal_index = 0;
         bool recreate = false;
         int initial_exceptions = 0;

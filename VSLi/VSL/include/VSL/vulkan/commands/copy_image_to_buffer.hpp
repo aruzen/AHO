@@ -24,10 +24,10 @@ namespace VSL_NAMESPACE::command {
         // hostReadはCPUへの可視性を確保する。読み取り前には別途GPUの完了待ちが必要。
         CopyImageToBuffer(BufferAccessor* buffer, ImageAccessor image, ImageLayout layout,
                           ImageRegion region = {}, bool host_read = false);
-        CopyImageToBuffer(std::shared_ptr<impl::BufferImpl> buffer, ImageAccessor image, ImageLayout layout,
+        CopyImageToBuffer(impl::BufferRef buffer, ImageAccessor image, ImageLayout layout,
                           ImageRegion region = {}, bool host_read = false);
         // コピー先を指定範囲に限定する。offsetは画像のtexelサイズの倍数にする。
-        CopyImageToBuffer(std::shared_ptr<impl::BufferImpl> buffer, ImageAccessor image, ImageLayout layout,
+        CopyImageToBuffer(impl::BufferRef buffer, ImageAccessor image, ImageLayout layout,
                           ImageRegion region, bool host_read, std::size_t offset, std::size_t size);
 
         template<MemoryType mem_type, MemoryProperty buf_mem_prop, SharingMode share_mode,
@@ -46,7 +46,7 @@ namespace VSL_NAMESPACE::command {
         void invoke(CommandPool pool, CommandBuffer buffer, CommandManager manager);
 
     private:
-        std::shared_ptr<impl::BufferImpl> _destination;
+        impl::BufferRef _destination;
         std::size_t _destination_offset = 0, _destination_size = 0;
     };
 

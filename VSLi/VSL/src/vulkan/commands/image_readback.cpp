@@ -8,7 +8,7 @@ namespace VSL_NAMESPACE::command {
                                  ImageRegion region)
         : copy(destination, image, ImageLayout::TRANSFER_SRC_OPTIMAL, region, true), current_layout(current_layout) {}
 
-    ImageReadback::ImageReadback(std::shared_ptr<impl::BufferImpl> destination, ImageAccessor image,
+    ImageReadback::ImageReadback(impl::BufferRef destination, ImageAccessor image,
                                  ImageLayout current_layout, ImageRegion region)
         : copy(destination, image, ImageLayout::TRANSFER_SRC_OPTIMAL, region, true), current_layout(current_layout) {}
 
@@ -32,8 +32,8 @@ namespace VSL_NAMESPACE::command {
         if (copy.layout != ImageLayout::TRANSFER_SRC_OPTIMAL || !copy.host_read)
             throw std::invalid_argument("Readback copy must use TransferSrcOptimal and host visibility");
         if (!buffer.data_ || !buffer.data_->command_pool || !manager.data_ ||
-            manager.data_->device != copy.image.data_->device ||
-            buffer.data_->command_pool->device != copy.image.data_->device)
+            manager.data_->device != copy.image.data_.owner()->device ||
+            buffer.data_->command_pool.owner()->device != copy.image.data_.owner()->device)
             throw std::invalid_argument("Readback requires a command buffer and manager on the image device");
         if (auto submission = buffer.data_->recording_submission) {
             submission->resources.reserve(submission->resources.size() + 4);

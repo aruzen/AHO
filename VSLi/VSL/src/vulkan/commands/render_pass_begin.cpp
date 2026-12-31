@@ -120,7 +120,7 @@ namespace VSL_NAMESPACE::command {
     }
     void RenderPassBegin::invoke(CommandPool, CommandBuffer buffer, CommandManager) {
         const auto index = target_index.value_or(buffer.data_->acquired_image_index.value_or(buffer.get_current_buffer_idx()));
-        buffer.retain(frame_buffer.data_);
+        buffer.retain(frame_buffer.data_.owner());
         std::vector<vk::ClearValue> values;
         for (const auto& clear : clear_values)
             values.push_back(convert(clear));

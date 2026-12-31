@@ -3,6 +3,7 @@
 #include "typed_buffer_view.hpp"
 #include "../vulkan/descriptor_set_manager.hpp"
 #include "../vulkan/resource_use.hpp"
+#include "../vulkan/_pimpls.hpp"
 #include <algorithm>
 #include <concepts>
 #include <cstring>
@@ -12,9 +13,9 @@
 namespace VSL_NAMESPACE::typed {
     namespace detail {
         struct DescriptorValue {
-            std::shared_ptr<impl::BufferImpl> buffer;
-            std::shared_ptr<impl::ImageImpl> image;
-            std::shared_ptr<impl::SamplerImpl> sampler;
+            impl::BufferRef buffer;
+            impl::ImageRef image;
+            impl::SamplerRef sampler;
             size_t bytes = 0;
             size_t offset = 0;
             ResourceUse use;
@@ -58,12 +59,16 @@ namespace VSL_NAMESPACE::typed {
         using Storage = Buffer<USAGE | MemoryType::TRANSFER_DESTINATION, property>;
         Storage _buffer;
         size_t _count;
-        std::shared_ptr<ResourceUseState> _use = std::make_shared<ResourceUseState>();
 
     public:
         static constexpr auto KIND = kind;
         TypedResourceBuffer(LogicalDeviceAccessor device, std::in_place_t, size_t count)
         requires(contain<property, MemoryProperty::HOST_VISIBLE>());
+        // 配置済みのBufferを受け取り、0で初期化する。storageはRequest(count)で作った実体であること。
+        TypedResourceBuffer(impl::BufferRef storage, size_t count)
+        requires(contain<property, MemoryProperty::HOST_VISIBLE>());
+        // count個のPayloadを置くBufferの生成要求。
+        static impl::BufferRequest Request(size_t count);
         TypedResourceBuffer(LogicalDeviceAccessor device, std::span<const Payload> values)
         requires(contain<property, MemoryProperty::HOST_VISIBLE>());
         TypedResourceBuffer(LogicalDeviceAccessor device, const Payload& value)
@@ -78,7 +83,7 @@ namespace VSL_NAMESPACE::typed {
         TypedResourceBufferView<Payload_, kind> view(size_t first, size_t count) const;
         void copy(std::span<const Payload> values)
         requires(contain<property, MemoryProperty::HOST_VISIBLE>());
-        detail::DescriptorValue descriptor() const { return {_buffer.data_, {}, {}, _count * sizeof(Payload), 0, {_use, _buffer.data_}}; }
+        detail::DescriptorValue descriptor() const { return {_buffer.backend(), {}, {}, _count * sizeof(Payload), 0, {_buffer.backend().use_state(), _buffer.backend().owner()}}; }
     };
     template<typename Payload, MemoryProperty property = MemoryProperty::HOST_VISIBLE | MemoryProperty::HOST_COHERENT>
     using TypedUniformBuffer = TypedResourceBuffer<Payload, graphic_resource::Type::UNIFORM_BUFFER, property>;
@@ -160,7 +165,7 @@ namespace VSL_NAMESPACE::typed {
     TypedResourceBufferView<Payload_, kind> TypedResourceBufferView<Payload_, kind>::FromBuffer(const BufferAccessor& source, size_t count, size_t byte_offset, ResourceUse use) {
         constexpr auto usage = kind == graphic_resource::Type::UNIFORM_BUFFER ? MemoryType::UNIFORM_BUFFER : MemoryType::STORAGE_BUFFER;
         detail::validate_buffer_view(source, usage, byte_offset, count, sizeof(Payload), alignof(Payload));
-        return TypedResourceBufferView({source.data_, {}, {}, count * sizeof(Payload), byte_offset, std::move(use)}, count);
+        return TypedResourceBufferView({source.backend(), {}, {}, count * sizeof(Payload), byte_offset, std::move(use)}, count);
     }
     template<typename Payload_, graphic_resource::Type kind>
     TypedResourceBufferView<Payload_, kind> TypedResourceBufferView<Payload_, kind>::view(size_t first, size_t count) const {
@@ -186,6 +191,21 @@ namespace VSL_NAMESPACE::typed {
         _buffer.flush(mapped);
     }
     template<typename PayloadTag, graphic_resource::Type kind, MemoryProperty property>
+    TypedResourceBuffer<PayloadTag, kind, property>::TypedResourceBuffer(impl::BufferRef storage, size_t count)
+    requires(contain<property, MemoryProperty::HOST_VISIBLE>())
+        : _buffer(std::move(storage)), _count(count) {
+        const auto bytes = helper::checked_buffer_array_size<Payload>(count);
+        if (_buffer.requested_size() != bytes)
+            throw std::invalid_argument("Placed typed buffer size does not match its record count");
+        auto mapped = _buffer.data(bytes);
+        std::memset(mapped.data, 0, bytes);
+        _buffer.flush(mapped);
+    }
+    template<typename PayloadTag, graphic_resource::Type kind, MemoryProperty property>
+    impl::BufferRequest TypedResourceBuffer<PayloadTag, kind, property>::Request(size_t count) {
+        return {.size = helper::checked_buffer_array_size<Payload>(count), .usage = USAGE | MemoryType::TRANSFER_DESTINATION, .properties = property};
+    }
+    template<typename PayloadTag, graphic_resource::Type kind, MemoryProperty property>
     TypedResourceBuffer<PayloadTag, kind, property>::TypedResourceBuffer(LogicalDeviceAccessor device, std::span<const Payload> values)
     requires(contain<property, MemoryProperty::HOST_VISIBLE>())
         : _buffer(device, helper::checked_buffer_array_size<Payload>(values.size())), _count(values.size()) {
@@ -195,7 +215,7 @@ namespace VSL_NAMESPACE::typed {
     void TypedResourceBuffer<PayloadTag, kind, property>::copy(std::span<const Payload> values)
     requires(contain<property, MemoryProperty::HOST_VISIBLE>())
     {
-        _use->require_idle();
+        _buffer.backend().use_state()->require_idle();
         if (values.size() != _count)
             throw std::invalid_argument("Typed descriptor buffer update must preserve record count");
         if (!_buffer.copy(values.data(), values.size()))

@@ -85,13 +85,23 @@ namespace {
     VSL_NAMESPACE::FrameBufferAccessor metadata_framebuffer(vk::Format format) {
         auto description = std::make_shared<VSL_NAMESPACE::RenderPassDescription>();
         description->add_color({.format = {static_cast<VSL_NAMESPACE::data_format::FormatTypes>(format), 4}});
-        auto pass = std::make_shared<VSL_NAMESPACE::impl::RenderPassImpl>();
-        pass->description = std::move(description);
-        auto target = std::make_shared<VSL_NAMESPACE::impl::FrameBufferImpl>();
-        target->render_pass = std::move(pass);
-        target->swap_chain_framebuffers.emplace_back();
-        target->extent = vk::Extent2D{1, 1};
-        return {std::move(target)};
+        // native資源を持たない記述だけのrender pass。headerと実体を一つの所有単位にまとめる。
+        struct DescriptionOnly {
+            explicit DescriptionOnly(std::shared_ptr<const VSL_NAMESPACE::RenderPassDescription> description) : pass(std::move(description)) {}
+            VSL_NAMESPACE::impl::ResourceHeader header;
+            VSL_NAMESPACE::impl::RenderPassImpl pass;
+        };
+        auto owner = std::make_shared<DescriptionOnly>(std::move(description));
+        // native資源を持たない記述だけのframebuffer。headerと実体を一つの所有単位にまとめる。
+        struct MetadataTarget {
+            VSL_NAMESPACE::impl::ResourceHeader header;
+            VSL_NAMESPACE::impl::FrameBufferImpl target;
+        };
+        auto holder = std::make_shared<MetadataTarget>();
+        holder->target.render_pass = VSL_NAMESPACE::impl::RenderPassRef(owner->pass, std::shared_ptr<VSL_NAMESPACE::impl::ResourceHeader>(owner, &owner->header));
+        holder->target.swap_chain_framebuffers.emplace_back();
+        holder->target.extent = vk::Extent2D{1, 1};
+        return {VSL_NAMESPACE::impl::FrameBufferRef(holder->target, std::shared_ptr<VSL_NAMESPACE::impl::ResourceHeader>(holder, &holder->header))};
     }
     TEST_P(PackedIntegerClearTest, DefaultsAndExplicitClearsUseTheIntegerNumericType) {
         const auto [format, is_signed] = GetParam();
@@ -152,9 +162,9 @@ namespace {
                                     {}, {}, {}, image_barrier);
             vk::BufferImageCopy copy{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
                                      .imageExtent = {2, 2, 1}};
-            command.copyImageToBuffer(image.data_->image, vk::ImageLayout::eTransferSrcOptimal, destination.data_->buffer, copy);
+            command.copyImageToBuffer(image.data_->image, vk::ImageLayout::eTransferSrcOptimal, destination.backend()->buffer, copy);
             vk::BufferMemoryBarrier host_visibility{
-                .srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eHostRead, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .buffer = destination.data_->buffer, .offset = 0, .size = 16};
+                .srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eHostRead, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .buffer = destination.backend()->buffer, .offset = 0, .size = 16};
             command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost,
                                     {}, {}, host_visibility, {});
             completion = phase.completion();
@@ -180,11 +190,16 @@ namespace {
 
 namespace {
     vsl::FrameBufferAccessor legacy_metadata_target(vsl::RenderPassAccessor pass) {
-        auto target = std::make_shared<vsl::impl::FrameBufferImpl>();
-        target->render_pass = std::move(pass.data_);
-        target->swap_chain_framebuffers.emplace_back();
-        target->extent = vk::Extent2D{2, 2};
-        return {std::move(target)};
+        // native資源を持たない記述だけのframebuffer。headerと実体を一つの所有単位にまとめる。
+        struct MetadataTarget {
+            vsl::impl::ResourceHeader header;
+            vsl::impl::FrameBufferImpl target;
+        };
+        auto holder = std::make_shared<MetadataTarget>();
+        holder->target.render_pass = std::move(pass.data_);
+        holder->target.swap_chain_framebuffers.emplace_back();
+        holder->target.extent = vk::Extent2D{2, 2};
+        return {vsl::impl::FrameBufferRef(holder->target, std::shared_ptr<vsl::impl::ResourceHeader>(holder, &holder->header))};
     }
     TEST_P(LegacyClearFormatVulkanIntegrationTest, ExplicitRgbMustNotBypassIntegerOrDepthClearValidation) {
         const auto format = GetParam();
@@ -224,8 +239,7 @@ namespace {
         for (const auto format : {vk::Format::eR32Sint, vk::Format::eR32Uint}) {
             SCOPED_TRACE(vk::to_string(format));
             vsl::SwapchainAccessor chain;
-            chain.data_ = std::make_shared<vsl::impl::SwapchainImpl>();
-            chain.data_->device = device.data_;
+            chain.data_ = vsl_test::metadata_swapchain(device);
             chain.data_->extent = chain.data_->swap_chain_extent = vk::Extent2D{2, 2};
             chain.data_->swap_chain_image_format = format;
             vsl::IDPickingRenderPass pass(chain);
@@ -241,8 +255,7 @@ namespace {
     }
     TEST_F(LegacyClearVulkanIntegrationTest, PickingRgbPreservesTheIdAttachmentDefaultAndZeroAlpha) {
         vsl::SwapchainAccessor chain;
-        chain.data_ = std::make_shared<vsl::impl::SwapchainImpl>();
-        chain.data_->device = device.data_;
+        chain.data_ = vsl_test::metadata_swapchain(device);
         chain.data_->extent = chain.data_->swap_chain_extent = vk::Extent2D{2, 2};
         chain.data_->swap_chain_image_format = vk::Format::eR8G8B8A8Unorm;
         vsl::IDPickingRenderPass pass(chain);

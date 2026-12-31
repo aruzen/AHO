@@ -7,7 +7,8 @@
 
 namespace VSL_NAMESPACE {
     struct PipelineLayoutAccessor {
-        std::shared_ptr<impl::PipelineLayoutImpl> data_;
+        // 解決済みの実体と所有単位。親Deviceはowner()->deviceから得る。
+        impl::PipelineLayoutRef data_;
     };
 
     struct PipelineLayoutEditAccessor : PipelineLayoutAccessor {
@@ -23,7 +24,7 @@ namespace VSL_NAMESPACE {
 
     class FrozenPipelineLayout : public PipelineLayoutAccessor {
         friend struct PipelineLayout;
-        explicit FrozenPipelineLayout(std::shared_ptr<impl::PipelineLayoutImpl> data);
+        explicit FrozenPipelineLayout(impl::PipelineLayoutRef data);
     };
 
     struct PipelineLayout : PipelineLayoutEditAccessor {
@@ -38,7 +39,7 @@ namespace VSL_NAMESPACE {
         FrozenPipelineLayout freeze() &&;
 
     private:
-        explicit PipelineLayout(std::shared_ptr<impl::PipelineLayoutImpl> data);
+        explicit PipelineLayout(impl::PipelineLayoutRef data);
         PipelineLayout clone_state() const;
     };
 
@@ -49,7 +50,7 @@ namespace VSL_NAMESPACE {
         void expansion_pipeline_layout_args(PipelineLayoutEditAccessor& layout, T&& stage, Args&&... args);
     } // namespace helper
 
-    inline FrozenPipelineLayout::FrozenPipelineLayout(std::shared_ptr<impl::PipelineLayoutImpl> data)
+    inline FrozenPipelineLayout::FrozenPipelineLayout(impl::PipelineLayoutRef data)
         : PipelineLayoutAccessor{std::move(data)} {}
 
     namespace helper {

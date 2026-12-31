@@ -148,7 +148,9 @@ VSL_NAMESPACE::graphic_resource::Pool::bind(std::vector<VSL_NAMESPACE::graphic_r
 }
 
 VSL_NAMESPACE::graphic_resource::Pool VSL_NAMESPACE::graphic_resource::Resource::get_pool() {
-    return {data_->pool};
+    if (data_->pool_owner)
+        return {data_->pool_owner};
+    return {std::shared_ptr<impl::GraphicResourcePoolImpl>(data_, data_->pool)};
 }
 
 void VSL_NAMESPACE::graphic_resource::Resource::update(const VSL_NAMESPACE::BufferAccessor* buffer, size_t binding, std::optional<Type> type,
@@ -237,32 +239,5 @@ namespace VSL_NAMESPACE {
         for (const auto& binding : use._bindings)
             if (binding.elements.size() != binding.count)
                 throw std::logic_error("Typed descriptor set has uninitialized bindings");
-    }
-
-    void impl::GraphicResourceImpl::write(vk::WriteDescriptorSet write, std::vector<DescriptorElement> elements) {
-        use.require_idle();
-        if (!descriptor_set || !pool || !pool->descriptor_pool)
-            throw std::logic_error("Descriptor resource has been destroyed");
-        const auto binding = std::ranges::find(use._bindings, write.dstBinding, &ResourceUseGroup::Binding::number);
-        if (binding == use._bindings.end() || vk::DescriptorType(binding->type) != write.descriptorType || elements.size() > binding->count)
-            throw std::invalid_argument("Descriptor binding does not match layout");
-        if (elements.empty() || elements.size() != write.descriptorCount || write.dstArrayElement)
-            throw std::invalid_argument("Invalid descriptor array write");
-        const auto& self = use._set;
-        const auto cyclic = [&](const std::shared_ptr<void>& owner) {
-            return !owner.owner_before(self) && !self.owner_before(owner);
-        };
-        for (const auto& entry : elements)
-            if (cyclic(entry.use.owner) || cyclic(entry.use.state) || cyclic(entry.storage) || cyclic(entry.sampler))
-                throw std::invalid_argument("Descriptor cannot own itself");
-
-        // 通常の update は配列の先頭だけを書き換える。残りの要素の所有と状態を維持する。
-        auto& current = binding->elements;
-        if (elements.size() < current.size())
-            elements.insert(elements.end(), current.begin() + elements.size(), current.end());
-        write.dstSet = descriptor_set;
-        operation::write_descriptor(pool->device->device, write);
-        current.swap(elements);
-        use._fixed.reset();
     }
 } // namespace VSL_NAMESPACE

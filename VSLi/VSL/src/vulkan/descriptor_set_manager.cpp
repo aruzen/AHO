@@ -3,7 +3,6 @@
 //
 
 #include <VSL/define.hpp>
-#include <VSL/operation/descriptor_ops.hpp>
 
 #include <VSL/vulkan/_pimpls.hpp>
 #include <VSL/exceptions.hpp>
@@ -79,11 +78,6 @@ VSL_NAMESPACE::graphic_resource::ManagerInterface::make(std::map<Type, size_t> c
         if (amount > maximum)
             throw VSL_NAMESPACE::exceptions::RuntimeException("DescriptorPool", "Descriptor count exceeds uint32_t");
 
-    GraphicResourcePool pool;
-    pool.data_ = std::make_shared<impl::GraphicResourcePoolImpl>();
-    pool.data_->manager = _identity;
-    pool.data_->device = data_->device;
-
     std::vector<vk::DescriptorPoolSize> pool_sizes;
     for (const auto& type : {Type::SAMPLER,
                              Type::COMBINED_IMAGE_SAMPLER,
@@ -112,7 +106,8 @@ VSL_NAMESPACE::graphic_resource::ManagerInterface::make(std::map<Type, size_t> c
         if (pool_size.descriptorCount != 0)
             pool_sizes.push_back(pool_size);
     }
-    pool.data_->descriptor_pool = operation::create_descriptor_pool(data_->device->device, MAX_POOL_SIZE, pool_sizes);
+    GraphicResourcePool pool{std::make_shared<impl::GraphicResourcePoolImpl>(data_->device, pool_sizes)};
+    pool.data_->manager = _identity;
     data_->pools.push_back(pool.data_);
     return pool;
 }

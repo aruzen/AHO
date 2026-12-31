@@ -55,6 +55,8 @@ namespace VSL_NAMESPACE {
         struct DescriptorElement {
             ResourceUse use;
             std::shared_ptr<void> storage, sampler;
+            ResourceUseState* local = nullptr;
+            void record(const CommandBuffer& buffer, const Completion& completion) const;
         };
     } // namespace impl
 

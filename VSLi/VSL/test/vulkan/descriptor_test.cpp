@@ -1,7 +1,9 @@
 #include "support/compute_fixture.hpp"
 #include "support/scoped_environment.hpp"
 #include <VSL/lifetime/resource_placement.hpp>
+#include <VSL/lifetime/descriptor_placement.hpp>
 #include <VSL/operation/buffer_ops.hpp>
+#include <VSL/operation/descriptor_ops.hpp>
 #include <VSL/operation/image_ops.hpp>
 #include <VSL/storage/layout.hpp>
 #include <VSL/utils/typed_safe_resource.hpp>
@@ -39,6 +41,129 @@ namespace {
     class DescriptorOwnershipVulkanIntegrationTest : public vsl_test::VulkanIntegrationTest {
         bool validate_vulkan() const override;
     };
+
+    using Placement = vsl::lifetime::DescriptorPlacement;
+    using OutputBuffer = vsl::StagingBuffer<vsl::MemoryType::STORAGE_BUFFER>;
+    struct DescriptorBlock {
+        vsl::GraphicResource first, second;
+        OutputBuffer buffer;
+    };
+
+    DescriptorBlock place_descriptors(const vsl::LogicalDeviceAccessor& device, size_t bytes) {
+        namespace lifetime = vsl::lifetime;
+        namespace storage = vsl::storage;
+        constexpr auto plan = storage::plan_layout(std::array{
+            storage::footprint_of<vsl::impl::BufferImpl>(), storage::footprint_of<Placement::Layout>(),
+            storage::footprint_of<Placement::Pool>(), storage::footprint_of<Placement::Set>(), storage::footprint_of<Placement::Set>()});
+        static_assert(plan);
+        auto builder = lifetime::ArenaBuilder::Create(device.data_, plan->slots).value();
+        const auto output = lifetime::emplace_resource<vsl::operation::BufferRecipe>(builder, 0, {bytes, OutputBuffer::TYPE, OutputBuffer::PROPERTY}).value();
+        std::vector<vk::DescriptorSetLayoutBinding> schema{
+            {.binding = 0, .descriptorType = vk::DescriptorType::eStorageBuffer, .descriptorCount = 1, .stageFlags = vk::ShaderStageFlagBits::eCompute}};
+        const auto layout = builder.emplace<Placement::Layout, vsl::operation::BindingLayoutRecipe>(1, std::move(schema)).value();
+        const std::array sizes{vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, 2}};
+        const auto pool = Placement::EmplacePool(builder, 2, sizes).value();
+        const auto first = Placement::EmplaceSet(builder, 3, pool, layout).value();
+        const auto second = Placement::EmplaceSet(builder, 4, pool, layout).value();
+        auto arena = std::move(builder).publish().value();
+        return {{arena.share(first)}, {arena.share(second)}, OutputBuffer(lifetime::resource_ref<vsl::impl::BufferRef>(arena, output))};
+    }
+
+    TEST_F(DescriptorVulkanIntegrationTest, PlacedSetsBorrowTheirPoolLayoutAndOutputUntilCompletion) {
+        std::weak_ptr<void> owner;
+        auto commands = make_manager();
+        auto phase = commands.start_phase<vsl::ComputePhase>();
+        {
+            auto block = place_descriptors(device, COUNT * sizeof(uint32_t));
+            owner = block.buffer.backend().owner();
+            auto parent = block.first.get_pool();
+            EXPECT_EQ(parent.data_, block.second.get_pool().data_);
+            EXPECT_NE(block.first.data_, block.second.data_);
+            EXPECT_FALSE(owner.owner_before(parent.data_) || parent.data_.owner_before(owner));
+            block.first.update(&block.buffer);
+            block.second.update(&block.buffer);
+            resource = block.first;
+            output = block.buffer;
+            ExpectSequence(execute(67), 67);
+            resource = {};
+            output.reset();
+            phase << *pipeline << vsl::command::BindGraphicResource(block.second, vsl::graphic_resource::BindingDestination::COMPUTE);
+            EXPECT_TRUE(block.buffer.backend().use_state()->busy());
+            EXPECT_THROW(block.second.update(&block.buffer), std::logic_error);
+        }
+        EXPECT_FALSE(owner.expired());
+        ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        ASSERT_TRUE(phase.completion().wait());
+        EXPECT_TRUE(owner.expired());
+    }
+
+    TEST_F(DescriptorVulkanIntegrationTest, IndirectCycleAcrossArenaAliasesPreservesThePreviousNativeBinding) {
+        std::weak_ptr<void> last;
+        {
+            auto a = place_descriptors(device, COUNT * sizeof(uint32_t));
+            auto b = place_descriptors(device, COUNT * sizeof(uint32_t));
+            auto c = place_descriptors(device, COUNT * sizeof(uint32_t));
+            last = c.first.data_;
+            a.first.update(&b.buffer);
+            a.second.update(&b.buffer);
+            b.second.update(&c.buffer);
+            c.first.update(&*output);
+            a.first.update(&a.buffer);
+            // a.second は引き続き b を所有する。c → a で循環させてはならない。
+            EXPECT_THROW(c.first.update(&a.buffer), std::invalid_argument);
+            resource = c.first;
+            ExpectSequence(execute(139), 139);
+            resource = {};
+            a.second.update(&a.buffer);
+            EXPECT_NO_THROW(c.first.update(&a.buffer));
+            auto commands = make_manager();
+            auto phase = commands.start_phase<vsl::ComputePhase>();
+            c.first.resource_use()->record(commands.get_buffer());
+            EXPECT_TRUE(a.buffer.backend().use_state()->busy());
+            phase.cancel();
+            EXPECT_FALSE(a.buffer.backend().use_state()->busy());
+        }
+        EXPECT_TRUE(last.expired());
+    }
+
+    TEST_F(DescriptorVulkanIntegrationTest, ExternalBindingKeepsItsBlockUntilCancelledRecordingReleasesTheSet) {
+        auto commands = make_manager();
+        auto phase = commands.start_phase<vsl::ComputePhase>();
+        std::weak_ptr<void> external;
+        {
+            auto a = place_descriptors(device, COUNT * sizeof(uint32_t));
+            {
+                auto b = place_descriptors(device, COUNT * sizeof(uint32_t));
+                external = b.first.data_;
+                a.first.update(&b.buffer);
+            }
+            ASSERT_FALSE(external.expired());
+            a.first.resource_use()->record(commands.get_buffer());
+        }
+        EXPECT_FALSE(external.expired());
+        phase.cancel();
+        EXPECT_TRUE(external.expired());
+    }
+
+    TEST_F(DescriptorOwnershipVulkanIntegrationTest, RolledBackParentsCannotBeBorrowedUntilReconstructed) {
+        namespace storage = vsl::storage;
+        constexpr auto plan = storage::plan_layout(std::array{storage::footprint_of<Placement::Layout>(),
+                                                              storage::footprint_of<Placement::Pool>(), storage::footprint_of<Placement::Set>()});
+        auto builder = vsl::lifetime::ArenaBuilder::Create(device.data_, plan->slots).value();
+        const std::vector<vk::DescriptorSetLayoutBinding> schema{
+            {.binding = 0, .descriptorType = vk::DescriptorType::eStorageBuffer, .descriptorCount = 1, .stageFlags = vk::ShaderStageFlagBits::eCompute}};
+        const std::array sizes{vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, 1}};
+        const auto layout = builder.emplace<Placement::Layout, vsl::operation::BindingLayoutRecipe>(0, schema).value();
+        const auto pool = Placement::EmplacePool(builder, 1, sizes).value();
+        ASSERT_TRUE(Placement::EmplaceSet(builder, 2, pool, layout));
+        ASSERT_TRUE(builder.rollback());
+        EXPECT_EQ(Placement::EmplaceSet(builder, 2, pool, layout).error(), vsl::lifetime::LifetimeError::PLAN_MISMATCH);
+        EXPECT_EQ(builder.constructed(), 0u);
+        ASSERT_TRUE((builder.emplace<Placement::Layout, vsl::operation::BindingLayoutRecipe>(0, schema)));
+        ASSERT_TRUE(Placement::EmplacePool(builder, 1, sizes));
+        ASSERT_TRUE(Placement::EmplaceSet(builder, 2, pool, layout));
+        EXPECT_TRUE(std::move(builder).publish());
+    }
 
     vsl::command::ChangeImageBarrier make_shader_read_barrier(ImageReadBarrierMode mode, const SampledImage& image) {
         using namespace vsl;
@@ -130,10 +255,10 @@ namespace {
         ASSERT_EQ(many.size(), 2u);
         EXPECT_NE(many[0].data_->descriptor_set, many[1].data_->descriptor_set);
         EXPECT_EQ(many[0].get_pool().data_, pool.data_);
-        EXPECT_EQ(single.data_->layout, binding->data_);
+        EXPECT_EQ(single.data_->layout, binding->data_.get());
         EXPECT_NO_THROW(single.update(&*output));
         for (auto& entry : many) {
-            EXPECT_EQ(entry.data_->layout, binding->data_);
+            EXPECT_EQ(entry.data_->layout, binding->data_.get());
             EXPECT_NO_THROW(entry.update(&*output));
         }
         resource = single;

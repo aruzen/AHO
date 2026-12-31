@@ -57,6 +57,25 @@ phase << pipeline << bind;
 
 公開 API の呼び方は同じです。manager に巻き戻し用の仮想関数が加わったため、派生クラスを含めて再ビルドしてください。独自に pool のキャッシュを追加する派生クラスでは、`rollback_pools(count)` で追加分のキャッシュを外し、基底の巻き戻しも行ってください。
 
+### Descriptor の arena 配置
+
+VSL 内部では `DescriptorPlacement::EmplacePool` と `EmplaceSet` で既存の `ArenaBuilder` へ配置できます。set には同じ builder の構築済み pool と layout の slot key を渡します。キーは型・位置を表し、別の arena を所有しません。巻き戻した後は親を再構築するまで set を作れません。破棄は構築の逆順です。
+
+```cpp
+// layout_key はこの builder で構築済みの layout。sizes は descriptor 種類別の容量。
+auto pool_key = DescriptorPlacement::EmplacePool(builder, pool_index, sizes).value();
+auto set_key = DescriptorPlacement::EmplaceSet(builder, set_index, pool_key, layout_key).value();
+auto arena = std::move(builder).publish().value();
+GraphicResource set{arena.share(set_key)};
+set.update(&buffer);
+```
+
+`arena.share` と配置済み set の `get_pool()` は arena の control block を共有します。arena 内の set は親を借用します。同じ所有単位の Buffer の使用状態も直接借用し、Image と Sampler の追加の強参照は残しません。別の所有単位の資源は set が保持します。Phase の記録時に set を保持すると同居する資源も使用終了まで生存します。
+
+動的な更新では、同じ Device の descriptor が保持する親と binding の依存を control block 単位で追跡します。更新先から自分に戻れる場合は native 更新前に `std::invalid_argument` を送出します。複数の set や binding が同じ所有者を参照していても、一つの更新で他の依存を外しません。記録時にはこの探索を行いません。利用者が渡す追加 owner の内部や、別 Device にまたがる所有関係は追跡できないため、呼び出し側で循環を避けてください。
+
+通常の manager は引き続き個別に確保します。Typed bundle の自動配置は Buffer が対象です。今回の変更で Impl のレイアウトが変わるため再ビルドが必要です。
+
 ## 画像転送と Buffer の物理世代
 
 `CopyBufferToImage`、`CopyBufferToArrayImage`、`ImageUpload` は構築時の転送元を、`CopyImageToBuffer` と `ImageReadback` は構築時の転送先を保持します。元の変数を再代入してもコマンドの対象は変わりません。コマンド作成時点では CPU 更新が可能です。Phase に記録すると、対象の世代への `Buffer::copy()` と `BufferAccessor::copy()` は使用完了または取消まで拒否されます。

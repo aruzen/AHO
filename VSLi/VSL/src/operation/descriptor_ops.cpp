@@ -1,6 +1,19 @@
 #include <VSL/operation/descriptor_ops.hpp>
+#include <VSL/vulkan/descriptor.hpp>
 
 namespace VSL_NAMESPACE::operation {
+    std::vector<vk::DescriptorSetLayoutBinding> layout_bindings(std::span<const graphic_resource::BindingPoint> points) {
+        std::vector<vk::DescriptorSetLayoutBinding> bindings(points.size());
+        for (size_t i = 0; i < points.size(); ++i) {
+            const auto& point = points[i];
+            bindings[i].binding = point.binding == UINT32_MAX ? static_cast<std::uint32_t>(i) : point.binding;
+            bindings[i].descriptorType = static_cast<vk::DescriptorType>(point.binding_type);
+            bindings[i].stageFlags = static_cast<vk::ShaderStageFlagBits>(point.shader_type);
+            bindings[i].descriptorCount = point.amount;
+        }
+        return bindings;
+    }
+
     void BindingLayoutRecipe::Initialize(impl::ResourceBindingLayoutImpl& value, impl::LogicalDeviceImpl& device) {
         create_binding_layout(device.device, value);
     }

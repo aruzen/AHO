@@ -91,6 +91,95 @@ namespace {
         EXPECT_EQ(descriptors.allocations, 0u);
     }
 
+    TEST_F(TypedBundleVulkanIntegrationTest, AutomaticDescriptorsShareOnlyTheirOwnLifetimeGroup) {
+        using First = t::DescriptorSet<7, t::UniformBinding<3, std::uint32_t, vsl::ShaderFlag::COMPUTE, 2>>;
+        using Second = t::DescriptorSet<1, t::StorageBinding<2, std::uint32_t, vsl::ShaderFlag::COMPUTE>>;
+        using Schema = t::ResourceAllocationSchema<t::ResourceSchema<First, SharedSet, Second>,
+                                                   t::BufferAllocation<1, 2>, t::BufferAllocation<7, 3>,
+                                                   t::BufferAllocation<5, 0, t::FixedElements<1>, t::ResourceScope::SHARED>>;
+        auto manager = make_manager().independent(2);
+        std::array<std::weak_ptr<void>, 2> local;
+        std::weak_ptr<void> shared;
+        vsl::GraphicResource held;
+        {
+            TestBundle<Schema> bundle(manager);
+            EXPECT_EQ(bundle.plan().totals().descriptor_sets, 5u);
+            for (size_t slot = 0; slot < 2; ++slot) {
+                auto phase = manager.start_phase<vsl::ComputePhase>();
+                const auto& frame = bundle.get(phase);
+                const auto& first = frame.set<7>().backend().data_;
+                const auto& second = frame.set<1>().backend().data_;
+                const auto& common = frame.set<5>().backend().data_;
+                EXPECT_NE(first, second);
+                EXPECT_EQ(first->pool, second->pool);
+                EXPECT_NE(first->pool, common->pool);
+                EXPECT_FALSE(first.owner_before(second) || second.owner_before(first));
+                EXPECT_NO_THROW(frame.set<7>().require_complete());
+                EXPECT_NO_THROW(frame.set<1>().require_complete());
+                const auto& buffer = frame.buffer<7, 3, 1>().backend().backend();
+#ifdef VSL_TEST_STATIC_BUFFERS
+                EXPECT_EQ(frame.set<7>().resource_use()->fixed_block_count(), 1u);
+                EXPECT_TRUE(first.owner_before(buffer.owner()) || buffer.owner().owner_before(first));
+#else
+                EXPECT_FALSE(first.owner_before(buffer.owner()) || buffer.owner().owner_before(first));
+#endif
+                local[slot] = first;
+                if (slot == 0) {
+                    held = frame.set<7>().backend();
+                    shared = common;
+                } else {
+                    EXPECT_FALSE(shared.owner_before(common) || common.owner_before(shared));
+                    EXPECT_TRUE(local[0].owner_before(first) || first.owner_before(local[0]));
+                }
+                phase.cancel();
+                manager.get_buffer().next();
+            }
+        }
+        EXPECT_FALSE(local[0].expired());
+        EXPECT_TRUE(local[1].expired());
+        EXPECT_TRUE(shared.expired());
+        held = {};
+        EXPECT_TRUE(local[0].expired());
+    }
+
+    TEST_F(TypedBundleVulkanIntegrationTest, DescriptorsSurviveBundleDestructionUntilCompletionOrCancel) {
+        auto manager = make_manager().independent(1);
+        vsl::Shader<vsl::ShaderType::COMPUTE> shader(device, vsl_test::shader_path("typed_bundle.comp.spv"));
+        t::TypedComputePipeline<Resources> pipeline(device, vsl::pipeline_layout::ShaderGroup("placed descriptors", {shader}));
+        CountingManager descriptors(device);
+        for (bool automatic : {false, true}) {
+            SCOPED_TRACE(automatic);
+            for (bool cancel : {true, false}) {
+                auto phase = manager.start_phase<vsl::ComputePhase>();
+                std::weak_ptr<void> local, shared;
+                std::weak_ptr<vsl::ResourceUseState> use;
+                {
+                    auto bundle = automatic ? Bundle(manager, sizes()) : Bundle(manager, descriptors, sizes());
+                    initialize_shared(bundle);
+                    const auto& frame = bundle.get(phase);
+                    local = frame.set<2>().backend().data_;
+                    shared = frame.set<5>().backend().data_;
+                    use = frame.buffer<2, 3>().backend().backend().use_state();
+                    phase << frame.bind_resources(pipeline).dispatch(4);
+                    host_read_barrier(manager, phase.frame_slot);
+                }
+                ASSERT_FALSE(use.expired());
+                EXPECT_TRUE(use.lock()->busy());
+                EXPECT_FALSE(local.expired());
+                EXPECT_FALSE(shared.expired());
+                if (cancel)
+                    phase.cancel();
+                else {
+                    ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+                    ASSERT_TRUE(phase.completion().wait());
+                }
+                EXPECT_TRUE(local.expired());
+                EXPECT_TRUE(shared.expired());
+                EXPECT_TRUE(use.expired());
+            }
+        }
+    }
+
     TEST_F(TypedBundleVulkanIntegrationTest, AllocationPlanMatchesRealSetsAndIndependentBufferOwners) {
         auto manager = make_manager().independent(3);
         CountingManager descriptors(device);
@@ -403,8 +492,7 @@ namespace {
         static_assert(Schema::Slot(Bias::ID) != Schema::Slot(Extra::ID));
         static_assert(t::detail::bundle_slot_count<t::ResourceScope::SHARED, Schema>() == 2);
         auto manager = make_manager().independent(1);
-        CountingManager descriptors(device);
-        TestBundle<Schema> bundle(manager, descriptors);
+        TestBundle<Schema> bundle(manager);
         EXPECT_EQ(bundle.plan().totals().buffers, 4u);
         EXPECT_EQ(bundle.plan().totals().descriptors, 5u);
         EXPECT_EQ(bundle.plan().totals().payload_bytes, 16u);
@@ -531,20 +619,23 @@ namespace {
         using External = t::ResourceAllocationSchema<Textures, t::ExternalAllocation<1, 2>>;
         auto manager = make_manager().independent(3);
         CountingManager descriptors(device);
-        std::weak_ptr<vsl::impl::ResourceHeader> owner;
-        auto bundle = [&] {
-            vsl::Image<vsl::ImageType::SAMPLED> first(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
-            vsl::Image<vsl::ImageType::SAMPLED> second(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
-            vsl::Sampler sampler(device, vsl::SamplingMode::NEAREST, vsl::EdgeMode::CLAMP_TO_EDGE);
-            owner = second.data_.owner();
-            return TestBundle<External>(manager, descriptors,
-                                        t::external_resource<1, 2>(std::array{t::TypedTexture(first, sampler), t::TypedTexture(second, sampler)}));
-        }();
-        EXPECT_FALSE(owner.expired());
-        EXPECT_EQ(bundle.plan().totals().buffers, 0u);
-        EXPECT_EQ(descriptors.allocations, 1u);
-        auto phase = manager.start_phase<vsl::ComputePhase>();
-        EXPECT_NO_THROW(bundle.get(phase).set<1>().require_complete());
+        for (bool automatic : {false, true}) {
+            SCOPED_TRACE(automatic);
+            std::weak_ptr<vsl::impl::ResourceHeader> owner;
+            auto bundle = [&] {
+                vsl::Image<vsl::ImageType::SAMPLED> first(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
+                vsl::Image<vsl::ImageType::SAMPLED> second(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
+                vsl::Sampler sampler(device, vsl::SamplingMode::NEAREST, vsl::EdgeMode::CLAMP_TO_EDGE);
+                owner = second.data_.owner();
+                auto textures = t::external_resource<1, 2>(std::array{t::TypedTexture(first, sampler), t::TypedTexture(second, sampler)});
+                return automatic ? TestBundle<External>(manager, textures) : TestBundle<External>(manager, descriptors, textures);
+            }();
+            EXPECT_FALSE(owner.expired());
+            EXPECT_EQ(bundle.plan().totals().buffers, 0u);
+            EXPECT_EQ(descriptors.allocations, 1u);
+            auto phase = manager.start_phase<vsl::ComputePhase>();
+            EXPECT_NO_THROW(bundle.get(phase).set<1>().require_complete());
+        }
     }
 
     TEST_F(TypedBundleVulkanIntegrationTest, ExternalImagesStillValidateUsageBeforeDescriptorWrites) {
@@ -555,6 +646,7 @@ namespace {
         vsl::Image<vsl::ImageType::COLOR_ATTACHMENT> image(device, 1, 1, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
         vsl::Sampler sampler(device, vsl::SamplingMode::NEAREST, vsl::EdgeMode::CLAMP_TO_EDGE);
         EXPECT_THROW((TestBundle<External>(manager, descriptors, t::external_resource<1, 2>(t::TypedTexture(image, sampler)))), std::invalid_argument);
+        EXPECT_THROW((TestBundle<External>(manager, t::external_resource<1, 2>(t::TypedTexture(image, sampler)))), std::invalid_argument);
         for (const auto& record : descriptors.records)
             EXPECT_TRUE(record.expired());
     }

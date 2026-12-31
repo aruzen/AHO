@@ -13,7 +13,7 @@ namespace VSL_NAMESPACE::typed {
         template<typename, typename>
         friend class TypedResourceBundle;
         template<typename Placement>
-        TypedResourceFrame(Placement, LogicalDeviceAccessor device, graphic_resource::ManagerInterface& manager,
+        TypedResourceFrame(Placement, LogicalDeviceAccessor device, detail::BundleDescriptors descriptors,
                            std::shared_ptr<detail::BundleSharedState<Schema>> shared, const ResourceAllocationPlan<Schema>& plan);
 
     public:
@@ -55,9 +55,12 @@ namespace VSL_NAMESPACE::typed {
     class TypedResourceBundle {
         ResourceAllocationPlan<Schema> _plan;
         std::shared_ptr<detail::BundleSharedState<Schema>> _shared;
-        TypedFrameResources<TypedResourceFrame<Schema>> _frames;
+        TypedFrameResources<TypedResourceFrame<Schema>, FrameRetention::COMPLETION> _frames;
         bool _started = false, _initializing = false, _initialization_failed = false, _shared_initialized = false;
         void require_available() const;
+        template<typename... Inputs>
+        requires(detail::bundle_inputs_match<Schema, Inputs...>())
+        TypedResourceBundle(CommandManager manager, graphic_resource::ManagerInterface* descriptors, const ResourceAllocationSizes<Schema>& sizes, const Inputs&... inputs);
 
     public:
         using Resources = typename Schema::Resources;
@@ -65,11 +68,21 @@ namespace VSL_NAMESPACE::typed {
         using Shared = TypedSharedResources<Schema>;
         template<typename... Inputs>
         requires(detail::bundle_inputs_match<Schema, Inputs...>())
-        TypedResourceBundle(CommandManager manager, graphic_resource::ManagerInterface& descriptors, const ResourceAllocationSizes<Schema>& sizes, const Inputs&... inputs);
+        TypedResourceBundle(CommandManager manager, graphic_resource::ManagerInterface& descriptors, const ResourceAllocationSizes<Schema>& sizes, const Inputs&... inputs)
+            : TypedResourceBundle(std::move(manager), &descriptors, sizes, inputs...) {}
         template<typename... Inputs>
         requires(detail::bundle_inputs_match<Schema, Inputs...>())
         TypedResourceBundle(CommandManager manager, graphic_resource::ManagerInterface& descriptors, const Inputs&... inputs)
             : TypedResourceBundle(std::move(manager), descriptors, ResourceAllocationSizes<Schema>{}, inputs...) {}
+        // descriptor manager を省略すると schema から pool、layout、set を配置する。
+        template<typename... Inputs>
+        requires(detail::bundle_inputs_match<Schema, Inputs...>())
+        TypedResourceBundle(CommandManager manager, const ResourceAllocationSizes<Schema>& sizes, const Inputs&... inputs)
+            : TypedResourceBundle(std::move(manager), nullptr, sizes, inputs...) {}
+        template<typename... Inputs>
+        requires(detail::bundle_inputs_match<Schema, Inputs...>())
+        explicit TypedResourceBundle(CommandManager manager, const Inputs&... inputs)
+            : TypedResourceBundle(std::move(manager), nullptr, ResourceAllocationSizes<Schema>{}, inputs...) {}
         TypedResourceBundle(const TypedResourceBundle&) = delete;
         TypedResourceBundle& operator=(const TypedResourceBundle&) = delete;
         TypedResourceBundle(TypedResourceBundle&&) noexcept = default;
@@ -87,10 +100,10 @@ namespace VSL_NAMESPACE::typed {
 
     template<typename Schema>
     template<typename Placement>
-    TypedResourceFrame<Schema>::TypedResourceFrame(Placement, LogicalDeviceAccessor device, graphic_resource::ManagerInterface& manager,
+    TypedResourceFrame<Schema>::TypedResourceFrame(Placement, LogicalDeviceAccessor device, detail::BundleDescriptors descriptors,
                                                    std::shared_ptr<detail::BundleSharedState<Schema>> shared, const ResourceAllocationPlan<Schema>& plan)
-        : _shared(std::move(shared)), _resources(detail::make_bundle_storage<ResourceScope::PER_FRAME, Placement>(device, plan, std::tuple<>{})),
-          _sets(detail::make_bundle_sets<Schema, Placement>(device, manager, _resources, *_shared)) {}
+        : _shared(std::move(shared)), _resources(detail::make_bundle_storage<ResourceScope::PER_FRAME, Placement>(device, plan, std::tuple<>{}, descriptors)),
+          _sets(detail::make_bundle_sets<Schema, Placement>(device, descriptors, _resources, *_shared)) {}
 
     template<typename Schema>
     template<std::uint32_t set, std::uint32_t binding, size_t element>
@@ -117,11 +130,11 @@ namespace VSL_NAMESPACE::typed {
     template<typename Schema, typename Placement>
     template<typename... Inputs>
     requires(detail::bundle_inputs_match<Schema, Inputs...>())
-    TypedResourceBundle<Schema, Placement>::TypedResourceBundle(CommandManager manager, graphic_resource::ManagerInterface& descriptors,
+    TypedResourceBundle<Schema, Placement>::TypedResourceBundle(CommandManager manager, graphic_resource::ManagerInterface* descriptors,
                                                                 const ResourceAllocationSizes<Schema>& sizes, const Inputs&... inputs)
         : _plan(detail::bundle_frame_count(manager), sizes),
           _shared(detail::make_bundle_shared<Placement>(manager.get_device(), descriptors, _plan, std::tie(inputs...))),
-          _frames(manager, [&](size_t) { return Frame(Placement{}, manager.get_device(), descriptors, _shared, _plan); }) {}
+          _frames(manager, [&](size_t) { return Frame(Placement{}, manager.get_device(), detail::BundleDescriptors(descriptors), _shared, _plan); }) {}
 
     template<typename Schema, typename Placement>
     void TypedResourceBundle<Schema, Placement>::require_available() const {

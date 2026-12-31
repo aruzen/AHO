@@ -12,6 +12,7 @@
 
 namespace VSL_NAMESPACE::typed {
     namespace detail {
+        class BundleDescriptors;
         struct DescriptorValue {
             impl::BufferRef buffer;
             impl::ImageRef image;
@@ -117,6 +118,9 @@ namespace VSL_NAMESPACE::typed {
     class TypedDescriptorSet {
         GraphicResource _resource;
         LogicalDeviceAccessor _device;
+        friend class detail::BundleDescriptors;
+        TypedDescriptorSet(LogicalDeviceAccessor device, GraphicResource resource)
+            : _resource(std::move(resource)), _device(std::move(device)) {}
 
     public:
         using Spec = Spec_;

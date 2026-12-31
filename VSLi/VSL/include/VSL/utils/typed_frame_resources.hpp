@@ -19,12 +19,18 @@ namespace VSL_NAMESPACE::typed {
             size_t count;
             explicit FrameResourceDomain(CommandManager manager);
             FrameResourceAccess access(const ComputePhase& phase) const;
+            void retain_until_completion(const std::shared_ptr<void>& frame) const;
         };
     } // namespace detail
 
+    enum class FrameRetention {
+        WORK,
+        COMPLETION
+    };
+
     // Frameにはアプリ側で型付きbuffer・set等の所有者をまとめる。
     // 各記録Phaseでは、get()より前に一度だけ更新できる。
-    template<typename Frame_>
+    template<typename Frame_, FrameRetention retention = FrameRetention::WORK>
     class TypedFrameResources {
         static_assert(std::is_object_v<Frame_> && !std::is_const_v<Frame_> && !std::is_volatile_v<Frame_>);
         struct Slot {
@@ -53,18 +59,18 @@ namespace VSL_NAMESPACE::typed {
         const Frame& get(const ComputePhase& phase);
     };
 
-    template<typename Frame_>
+    template<typename Frame_, FrameRetention retention>
     template<typename Factory>
     requires std::invocable<Factory&, size_t> && std::same_as<std::invoke_result_t<Factory&, size_t>, Frame_>
-    TypedFrameResources<Frame_>::TypedFrameResources(CommandManager manager, Factory&& factory)
+    TypedFrameResources<Frame_, retention>::TypedFrameResources(CommandManager manager, Factory&& factory)
         : _domain(std::move(manager)) {
         _slots.reserve(_domain.count);
         for (size_t index = 0; index < _domain.count; ++index)
             _slots.push_back({std::make_shared<Frame>(std::invoke(factory, index)), {}});
     }
 
-    template<typename Frame>
-    typename TypedFrameResources<Frame>::Slot& TypedFrameResources<Frame>::acquire(const ComputePhase& phase, bool update) {
+    template<typename Frame, FrameRetention retention>
+    typename TypedFrameResources<Frame, retention>::Slot& TypedFrameResources<Frame, retention>::acquire(const ComputePhase& phase, bool update) {
         const auto access = _domain.access(phase);
         auto& slot = _slots.at(access.slot);
         if (slot.completion.data_ == access.completion.data_) {
@@ -75,16 +81,19 @@ namespace VSL_NAMESPACE::typed {
         const auto status = slot.completion.status();
         if (status == Completion::Status::PENDING || status == Completion::Status::SUBMITTED)
             throw std::logic_error("Typed frame resources require a completed or cancelled previous phase");
-        access.completion.retain(slot.value);
+        if constexpr (retention == FrameRetention::COMPLETION)
+            _domain.retain_until_completion(slot.value);
+        else
+            access.completion.retain(slot.value);
         slot.completion = access.completion;
         slot.failed = false;
         return slot;
     }
 
-    template<typename Frame_>
+    template<typename Frame_, FrameRetention retention>
     template<typename Update>
     requires std::invocable<Update&, Frame_&> && std::same_as<std::invoke_result_t<Update&, Frame_&>, void>
-    void TypedFrameResources<Frame_>::update(const ComputePhase& phase, Update&& update) {
+    void TypedFrameResources<Frame_, retention>::update(const ComputePhase& phase, Update&& update) {
         auto& slot = acquire(phase, true);
         slot.updating = true;
         try {
@@ -97,8 +106,8 @@ namespace VSL_NAMESPACE::typed {
         slot.updating = false;
     }
 
-    template<typename Frame>
-    const Frame& TypedFrameResources<Frame>::get(const ComputePhase& phase) {
+    template<typename Frame, FrameRetention retention>
+    const Frame& TypedFrameResources<Frame, retention>::get(const ComputePhase& phase) {
         return *acquire(phase, false).value;
     }
 } // namespace VSL_NAMESPACE::typed

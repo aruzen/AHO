@@ -122,6 +122,12 @@ namespace VSL_NAMESPACE {
         retain_image(buffer, image);
     }
 
+    void impl::DescriptorElement::record(const CommandBuffer& buffer, const Completion& completion) const {
+        if (local)
+            local->mark_used(completion);
+        use.record(buffer);
+    }
+
     ResourceUseGroup::ResourceUseGroup(const impl::ResourceBindingLayoutImpl& layout) {
         _bindings.reserve(layout.layout_bindings.size());
         for (const auto& binding : layout.layout_bindings)
@@ -152,11 +158,11 @@ namespace VSL_NAMESPACE {
             retention.commit();
             for (const auto index : _fixed->external)
                 for (const auto& resource : _bindings[index].elements)
-                    resource.use.record(buffer);
+                    resource.record(buffer, completion);
             return;
         }
         for (const auto& binding : _bindings)
             for (const auto& resource : binding.elements)
-                resource.use.record(buffer);
+                resource.record(buffer, completion);
     }
 } // namespace VSL_NAMESPACE

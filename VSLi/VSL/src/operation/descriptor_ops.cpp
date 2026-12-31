@@ -41,7 +41,7 @@ namespace VSL_NAMESPACE::operation {
         set = nullptr;
     }
 
-    void write_descriptor(vk::Device device, const vk::WriteDescriptorSet& write) {
+    void write_descriptor(vk::Device device, const vk::WriteDescriptorSet& write) noexcept {
         device.updateDescriptorSets(write, {});
     }
 

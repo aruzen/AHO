@@ -77,6 +77,23 @@ namespace VSL_NAMESPACE::impl {
         ~SurfaceImpl();
     };
 
+    // 同じ所有単位に複数の set があっても、依存の更新・解除は binding ごとに行う。
+    class OwnershipGraph {
+    public:
+        using Owner = std::weak_ptr<void>;
+        void replace(const Owner& source, const void* key, std::vector<Owner> targets);
+        void remove(const Owner& source, const void* key) noexcept;
+
+    private:
+        struct Edges {
+            const void* key;
+            std::vector<Owner> targets;
+        };
+        std::mutex _mutex;
+        std::multimap<Owner, Edges, std::owner_less<>> _edges;
+        void erase(const Owner& source, const void* key) noexcept;
+    };
+
     struct LogicalDeviceImpl {
         std::shared_ptr<PhysicalDeviceImpl> parent_device;
 
@@ -87,6 +104,7 @@ namespace VSL_NAMESPACE::impl {
         // Workの侵入リストで、追加時に確保しない。各WorkがDeviceを保持するため、回収まで破棄されない。
         std::mutex unresolved_mutex;
         std::shared_ptr<SubmissionWork> unresolved_submissions;
+        OwnershipGraph descriptor_owners;
 
         ~LogicalDeviceImpl();
     };
@@ -344,6 +362,9 @@ namespace VSL_NAMESPACE::impl {
         vk::DescriptorPool descriptor_pool;
         std::vector<std::weak_ptr<GraphicResourceImpl>> resources;
 
+        GraphicResourcePoolImpl(std::shared_ptr<LogicalDeviceImpl> parent, std::span<const vk::DescriptorPoolSize> sizes);
+        GraphicResourcePoolImpl(const GraphicResourcePoolImpl&) = delete;
+        GraphicResourcePoolImpl& operator=(const GraphicResourcePoolImpl&) = delete;
         bool allocate(std::span<const std::shared_ptr<GraphicResourceImpl>> sets);
         void require_idle() const;
         void invalidate() noexcept;
@@ -351,14 +372,20 @@ namespace VSL_NAMESPACE::impl {
     };
 
     struct GraphicResourceImpl {
-        std::shared_ptr<impl::GraphicResourcePoolImpl> pool;
-        BindingLayoutRef layout;
+        // 同居する親は先に構築された slot を借用する。単独配置だけが親を所有する。
+        GraphicResourcePoolImpl* pool;
+        ResourceBindingLayoutImpl* layout;
+        std::shared_ptr<GraphicResourcePoolImpl> pool_owner;
+        std::shared_ptr<ResourceHeader> layout_owner;
 
         vk::DescriptorSet descriptor_set;
         ResourceUseGroup use;
 
         // 配列要素の所有と使用状態は同じ更新で公開する。set 自身への強参照は保存しない。
-        explicit GraphicResourceImpl(std::shared_ptr<GraphicResourcePoolImpl> parent, BindingLayoutRef schema);
+        GraphicResourceImpl(GraphicResourcePoolImpl& parent, ResourceBindingLayoutImpl& schema);
+        GraphicResourceImpl(GraphicResourcePoolImpl& parent, ResourceBindingLayoutImpl& schema, const std::shared_ptr<void>& arena);
+        GraphicResourceImpl(const GraphicResourceImpl&) = delete;
+        GraphicResourceImpl& operator=(const GraphicResourceImpl&) = delete;
         static std::shared_ptr<GraphicResourceImpl> Create(std::shared_ptr<GraphicResourcePoolImpl> parent, BindingLayoutRef schema);
         void write(vk::WriteDescriptorSet write, std::vector<DescriptorElement> elements);
         void require_complete() const;

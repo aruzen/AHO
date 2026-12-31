@@ -16,7 +16,7 @@ namespace VSL_NAMESPACE::operation {
     vk::Result allocate_descriptor_sets(vk::Device device, vk::DescriptorPool pool, std::span<const vk::DescriptorSetLayout> layouts,
                                         std::span<vk::DescriptorSet> sets);
     void free_descriptor_set(vk::Device device, vk::DescriptorPool pool, vk::DescriptorSet& set) noexcept;
-    void write_descriptor(vk::Device device, const vk::WriteDescriptorSet& write);
+    void write_descriptor(vk::Device device, const vk::WriteDescriptorSet& write) noexcept;
 
     // target.layout_bindingsからdescriptor set layoutを作る。
     void create_binding_layout(vk::Device device, impl::ResourceBindingLayoutImpl& target);

@@ -120,7 +120,7 @@ namespace VSL_NAMESPACE::typed {
         struct StaticPlacement {
         private:
             template<ResourceScope scope, typename Placement, typename Schema, typename Inputs>
-            friend auto make_bundle_storage(LogicalDeviceAccessor, const ResourceAllocationPlan<Schema>&, const Inputs&);
+            friend auto make_bundle_storage(LogicalDeviceAccessor, const ResourceAllocationPlan<Schema>&, const Inputs&, BundleDescriptors&);
             template<typename Schema, typename Set, typename Placement>
             friend void connect_bundle_set(TypedDescriptorSet<typename Set::Layout>&, const BundleStorageType<Schema>&, const BundleSharedState<Schema>&);
             template<size_t>

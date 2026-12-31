@@ -59,7 +59,18 @@ Bundle resources(context.commands(), context.descriptor_manager(), sizes);
 
 固定配置では親 Device を保持する header と整列済みの実体領域を同じオブジェクトに置く。`FixedPlan` が各 slot の寸法から整列済み offset と領域サイズをコンパイル時に計算する。`FixedBlock` は Buffer・Image・Sampler の混在に対応する。構築中に完成した先頭部分の長さだけを管理し、失敗時も最後の参照を解放するときも逆順で破棄する。実体の生成と破棄は通常配置と同じ Recipe を使う。
 
-現時点の bundle による内部資源の自動生成は Buffer が対象。画像の形式、サイズ、使用方法や Sampler の設定は descriptor の型だけでは決まらないため、既存の画像と Sampler は外部入力で接続する。
+画像の形式、サイズ、使用方法や Sampler の設定は descriptor の型だけでは決まらないため、既存の画像と Sampler は外部入力で接続する。
+
+### descriptor の配置
+
+descriptor manager を省略すると、共有分と各フレーム枠で独立に pool、layout、set を生成する。set のある寿命群ごとに一つの pool を作り、種類別の容量には配列の全要素を数える。同じ Buffer を複数の binding で共有しても descriptor は接続先ごとに必要になる。各群は最大 `graphic_resource::MAX_POOL_SIZE` set。set 番号が疎でも、schema の宣言順に同じ寿命群の set だけを数え、構築先の添字をコンパイル時に決める。
+
+| Buffer の配置 | manager 省略時に一緒に配置する CPU 側の実体 |
+| --- | --- |
+| `RuntimeBufferPlacement`（既定） | 同じ寿命群の Buffer、pool、layout、set を一つの arena に置く |
+| `StaticBufferPlacement` | Buffer は従来の固定ブロックに置き、pool、layout、set を別の arena に置く |
+
+固定記録処理は Buffer のブロックを保持するため、set とブロックを別の所有単位にして自己所有を防ぐ。動的配置では同居する実体を借用する。manager を渡す既存の呼び出しでは引き続き manager に set の割り当てを委ねる。いずれも Vulkan のデバイスメモリ確保は別に行う。
 
 ### 記録時の参照と保持
 
@@ -69,18 +80,18 @@ Bundle resources(context.commands(), context.descriptor_manager(), sizes);
 
 通常の `CopyBuffer` はコマンド生成時に source と destination を解決して保持する。記録時には保持済みの所有者を参照で比較し、同じブロックは一度だけ Work に追加する。
 
-この経路では slot ごとの破棄記録や配置表を確保しない。要求と参照の一時配列、各ラッパーが共有する所有権、descriptor、Vulkan デバイスメモリは残る。配置を切り替えても、コマンドによる保持や完了・取消の契約は共通。
+固定 Buffer ブロックには slot ごとの破棄記録や配置表を確保しない。要求と参照の一時配列、各ラッパーが共有する所有権、descriptor arena の管理情報、Vulkan デバイスメモリは残る。配置を切り替えても、コマンドによる保持や完了・取消の契約は共通。
 
 ## 宣言からの自動生成
 
-`TypedResourceBundle<Allocation>`はCommandManagerとdescriptor managerを受け取り、割当plan、共有資源、フレーム資源、setの生成と接続をまとめる。要素型・buffer usage・descriptor配列数は既存ResourceSchemaから取得し、二重に指定しない。
+`TypedResourceBundle<Allocation>` は CommandManager を受け取り、割当 plan、共有資源、フレーム資源、set の生成と接続をまとめる。要素型・buffer usage・descriptor 配列数は既存 ResourceSchema から取得する。
 
 ```cpp
 using Allocation = t::ResourceAllocationSchema<Resources,
     t::BufferAllocation<0, 0>,
     t::BufferAllocation<1, 0, t::FixedElements<1>, t::ResourceScope::SHARED>>;
 using Bundle = t::TypedResourceBundle<Allocation>;
-Bundle resources(context.commands(), context.descriptor_manager());
+Bundle resources(context.commands());
 resources.initialize_shared([&](Bundle::Shared& shared) {
     shared.buffer<1, 0>().copy(std::span(&palette, 1));
 });
@@ -95,9 +106,9 @@ phase << frame.bind_resources(pipeline.bind_vertices(vertices)).draw(3);
 - 全資源を生成してsetへ自動接続する。疎なset番号、複数set、descriptor配列に対応する。`frame.set<set>()`はconst参照、`frame.bind_resources(binding)`はResourceSchema順に全setをbindする。
 - フレーム用bufferの変更は`update`内で`frame.buffer<set, binding, array_element>()`を使う。`get`後のbuffer、共有buffer、setはconstのため通常APIから更新できない。
 - 共有bufferは`initialize_shared(callback)`で最初のフレーム利用前に1回だけ初期化できる。再入・フレーム開始後の初期化・二度目の初期化は拒否する。callbackの失敗後は部分初期化状態を利用させず、bundleを再作成する。
-- `RuntimeElements`の容量は第三引数のResourceAllocationSizesへ渡す。planの確定とdeviceのdescriptor range上限の検査は実buffer生成前に行う。構築途中の例外は既存の所有者によって巻き戻す。
+- `RuntimeElements` の容量は `Bundle(commands, sizes)` または `Bundle(commands, descriptors, sizes)` の `ResourceAllocationSizes` へ渡す。plan の確定と device の descriptor range 上限の検査は実 buffer 生成前に行う。構築途中の例外は構築済みの実体を逆順に破棄して巻き戻す。
 - 外部資源は`external_resource<set, binding>(typed_resource)`、descriptor配列はstd::arrayで渡す。全ExternalAllocationへの入力が必要で、種別・payload・配列数・不足・重複・余分な入力をcompile時に照合する。device・usage・offset/rangeは既存TypedDescriptorSetの検証を通す。
-- 資源とsetはFrame／SharedStateが保持し、使用したFrameは既存TypedFrameResourcesが送信完了まで保持する。bundleとFrameのcopyは禁止、moveは許可する。
+- 資源と set は Frame／SharedState が保持する。bundle は配置方法と manager の有無にかかわらず `FrameRetention::COMPLETION` を選ぶ。記録中に bundle を破棄しても、使用した Frame の追加保持は完了観測または取消まで続く。外部の所有者が残る資源は引き続き有効。bundle と Frame の copy は禁止、move は許可する。
 
 ### 同期と所有の契約
 

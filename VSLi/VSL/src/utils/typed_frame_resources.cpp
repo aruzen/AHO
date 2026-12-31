@@ -1,5 +1,5 @@
 #include <VSL/utils/typed_frame_resources.hpp>
-#include <VSL/vulkan/_pimpls.hpp>
+#include "../vulkan/submission.hpp"
 
 namespace VSL_NAMESPACE::typed::detail {
     FrameResourceDomain::FrameResourceDomain(CommandManager manager) : manager(std::move(manager)), buffer(nullptr), count(0) {
@@ -8,6 +8,12 @@ namespace VSL_NAMESPACE::typed::detail {
         if (!buffer.data_ || !buffer.get_size())
             throw std::invalid_argument("Typed frame resources require command buffer slots");
         count = buffer.get_size();
+    }
+
+    void FrameResourceDomain::retain_until_completion(const std::shared_ptr<void>& frame) const {
+        impl::CompletionRetention retention(buffer, 1);
+        retention.add(frame);
+        retention.commit();
     }
 
     FrameResourceAccess FrameResourceDomain::access(const ComputePhase& phase) const {

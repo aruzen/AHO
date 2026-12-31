@@ -72,14 +72,7 @@ VSL_NAMESPACE::graphic_resource::BindingLayout::BindingLayout(VSL_NAMESPACE::Log
                                                               const std::vector<BindingPoint>& points) {
     if (!device.data_ || !device.data_->device)
         throw std::invalid_argument("Descriptor layout requires a device");
-    std::vector<vk::DescriptorSetLayoutBinding> bindings(points.size());
-    for (size_t i = 0; i < points.size(); i++) {
-        auto& point = points[i];
-        bindings[i].binding = point.binding == (std::uint32_t)-1 ? (std::uint32_t)i : point.binding;
-        bindings[i].descriptorType = (vk::DescriptorType)point.binding_type;
-        bindings[i].stageFlags = (vk::ShaderStageFlagBits)point.shader_type;
-        bindings[i].descriptorCount = point.amount;
-    }
+    auto bindings = operation::layout_bindings(points);
     // 親Deviceを持つheaderと実体1つを1回の確保で作る。初期化の失敗は同じrecipeで回収する。
     auto placed = lifetime::make_direct<impl::ResourceBindingLayoutImpl, operation::BindingLayoutRecipe>(impl::ResourceHeader{device.data_}, std::move(bindings));
     data_ = impl::BindingLayoutRef(*placed.value, std::move(placed.owner));

@@ -74,7 +74,7 @@ set.update(&buffer);
 
 動的な更新では、同じ Device の descriptor が保持する親と binding の依存を control block 単位で追跡します。更新先から自分に戻れる場合は native 更新前に `std::invalid_argument` を送出します。複数の set や binding が同じ所有者を参照していても、一つの更新で他の依存を外しません。記録時にはこの探索を行いません。利用者が渡す追加 owner の内部や、別 Device にまたがる所有関係は追跡できないため、呼び出し側で循環を避けてください。
 
-通常の manager は引き続き個別に確保します。Typed bundle の自動配置は Buffer が対象です。今回の変更で Impl のレイアウトが変わるため再ビルドが必要です。
+通常の manager は引き続き個別に確保します。[Typed bundle](../typed-resource-allocation.md#descriptor-の配置) で manager を省略すると、共有分と各フレーム枠ごとに pool、layout、set を arena に配置します。どちらの入口でも、記録した Frame の追加保持は完了観測または取消で解けます。Impl のレイアウトが変わるため再ビルドが必要です。
 
 ## 画像転送と Buffer の物理世代
 

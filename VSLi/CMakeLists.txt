@@ -141,6 +141,7 @@ add_library(VSL STATIC
         VSL/include/VSL/vulkan/stages/shader_group.hpp
         VSL/include/VSL/vulkan/stages/rasterization.hpp
         VSL/include/VSL/vulkan/swapchain.hpp
+        VSL/include/VSL/lifetime/resource_ref.hpp
         VSL/include/VSL/vulkan/buffer_and_image_accessor.hpp
         VSL/include/VSL/vulkan/pipeline_layout.hpp
         VSL/include/VSL/vulkan/pv.hpp

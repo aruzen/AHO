@@ -45,6 +45,12 @@ namespace VSL_NAMESPACE::graphic_resource {
 } // namespace VSL_NAMESPACE::graphic_resource
 
 namespace {
+    void require_idle_pool(const VSL_NAMESPACE::impl::GraphicResourcePoolImpl& data) {
+        for (const auto& entry : data.resources)
+            if (auto resource = entry.lock())
+                resource->use.require_idle();
+    }
+
     void release_descriptor_pool(const std::shared_ptr<VSL_NAMESPACE::impl::GraphicResourcePoolImpl>& data) {
         if (data->descriptor_pool) {
             data->device->device.destroyDescriptorPool(data->descriptor_pool);
@@ -52,8 +58,7 @@ namespace {
         }
         for (auto& entry : data->resources)
             if (auto resource = entry.lock()) {
-                resource->descriptor_set = nullptr;
-                resource->bindings.clear();
+                resource->invalidate();
             }
         data->resources.clear();
     }
@@ -165,6 +170,9 @@ void VSL_NAMESPACE::graphic_resource::ExactAllocateManager::destroy(const VSL_NA
     if (!pool.data_)
         return;
     const auto data = pool.data_;
+    if (std::ranges::find(data_->pools, data) == data_->pools.end())
+        return;
+    require_idle_pool(*data);
     if (std::erase(data_->pools, data) != 0)
         release_descriptor_pool(data);
 }
@@ -211,6 +219,9 @@ void VSL_NAMESPACE::graphic_resource::OverAllocateManager::destroy(const VSL_NAM
     if (!pool.data_)
         return;
     const auto data = pool.data_;
+    if (std::ranges::find(data_->pools, data) == data_->pools.end())
+        return;
+    require_idle_pool(*data);
     if (std::erase(data_->pools, data) == 0)
         return;
     std::erase_if(pools, [&](const auto& owned) { return owned.data_ == data; });

@@ -14,6 +14,10 @@
 #include "image.hpp"
 #include "sampler.hpp"
 
+namespace VSL_NAMESPACE {
+    class ResourceUseGroup;
+}
+
 namespace VSL_NAMESPACE::graphic_resource {
     constexpr size_t MAX_POOL_SIZE = 200;
 
@@ -100,6 +104,8 @@ namespace VSL_NAMESPACE::graphic_resource {
         std::shared_ptr<impl::GraphicResourceImpl> data_;
 
         Pool get_pool();
+        std::shared_ptr<ResourceUseGroup> resource_use() const;
+        void require_complete() const;
 
         // ここらへんのTもいつかtypename ...Argsに置き換えたいかも
         void update(const VSL_NAMESPACE::BufferAccessor* buffer, size_t binding = 0, std::optional<Type> type = std::nullopt,

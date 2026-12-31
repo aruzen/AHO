@@ -15,8 +15,8 @@
 
 namespace VSL_NAMESPACE::command {
     struct BindGraphicResource : public Command, public PipelineRequire {
-        BindGraphicResource(GraphicResource resource, graphic_resource::BindingDestination dst, std::optional<PipelineAccessor> pipeline = std::nullopt, std::uint32_t first_binding = 0, std::shared_ptr<ResourceUseGroup> use = {});
-        BindGraphicResource(const std::vector<GraphicResource>& resources, graphic_resource::BindingDestination dst, std::optional<PipelineAccessor> pipeline = std::nullopt, std::uint32_t first_binding = 0, std::shared_ptr<ResourceUseGroup> use = {});
+        BindGraphicResource(GraphicResource resource, graphic_resource::BindingDestination dst, std::optional<PipelineAccessor> pipeline = std::nullopt, std::uint32_t first_binding = 0);
+        BindGraphicResource(const std::vector<GraphicResource>& resources, graphic_resource::BindingDestination dst, std::optional<PipelineAccessor> pipeline = std::nullopt, std::uint32_t first_binding = 0);
 
         std::vector<GraphicResource> resources;
         graphic_resource::BindingDestination destination;
@@ -31,7 +31,6 @@ namespace VSL_NAMESPACE::command {
 
     private:
         std::optional<PipelineAccessor> _fallback_pipeline = pipeline;
-        std::shared_ptr<ResourceUseGroup> _use;
     };
 } // namespace VSL_NAMESPACE::command
 

@@ -11,6 +11,8 @@ namespace VSL_NAMESPACE::operation {
         static void Finalize(impl::ResourceBindingLayoutImpl& value, impl::LogicalDeviceImpl& device) noexcept;
     };
 
+    void write_descriptor(vk::Device device, const vk::WriteDescriptorSet& write);
+
     // target.layout_bindingsからdescriptor set layoutを作る。
     void create_binding_layout(vk::Device device, impl::ResourceBindingLayoutImpl& target);
     // descriptor set layoutを破棄してhandleを空にする。

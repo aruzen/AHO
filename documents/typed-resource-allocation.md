@@ -65,7 +65,7 @@ Bundle resources(context.commands(), context.descriptor_manager(), sizes);
 
 固定配置の set には、寿命群ごとに参照する slot をコンパイル時に選んだ記録処理を接続する。記録時には各ブロックを Work へ保持し、`FixedBlock::at<I>()` で基点と定数 offset から実体を借りて物理世代の使用を登録する。同じ set 内で同じ ID が複数回登場しても登録は一度。同じブロックが複数の set に登場した場合は control block を照合してから強参照を追加する。descriptor の native handle は write 済みのものを bind する。
 
-外部入力には個別の所有と使用通知を維持する。set のコピーを使って binding を書き換えた場合は、その set の固定記録処理を外し、次の記録から更新済みの参照一覧を使う。このため従来の `ResourceUse` 一覧は構築時に引き続き作る。利用者が取得する Buffer や view も所有参照を持つ。
+外部入力には個別の所有と使用通知を維持する。Typed のコピーや `auto raw = set.backend();` を通じて binding の更新に成功すると、その set の固定記録処理を外し、次の記録から更新済みの参照一覧を使う。検査に失敗した場合は旧 binding と固定記録処理を維持する。通常の `raw.update` が配列の先頭だけを書き換えた場合も、残りの要素の所有と使用通知を維持する。未初期化の要素があれば `require_complete()` は失敗する。[記録と更新の契約](VSL/command-resource-lifetime.md#descriptor-set-の更新と記録)も参照。
 
 通常の `CopyBuffer` はコマンド生成時に source と destination を解決して保持する。記録時には保持済みの所有者を参照で比較し、同じブロックは一度だけ Work に追加する。
 

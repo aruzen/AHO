@@ -122,23 +122,26 @@ namespace VSL_NAMESPACE {
         retain_image(buffer, image);
     }
 
-    ResourceUseGroup::ResourceUseGroup(size_t bindings, std::shared_ptr<void> owner)
-        : _owner(std::move(owner)), _bindings(bindings) {}
+    ResourceUseGroup::ResourceUseGroup(const impl::ResourceBindingLayoutImpl& layout) {
+        _bindings.reserve(layout.layout_bindings.size());
+        for (const auto& binding : layout.layout_bindings)
+            _bindings.push_back({binding.binding, binding.descriptorCount, static_cast<graphic_resource::Type>(binding.descriptorType), {}});
+    }
     void ResourceUseGroup::require_idle() const {
         _state.require_idle();
-    }
-    void ResourceUseGroup::replace(size_t binding, std::vector<ResourceUse> resources) {
-        require_idle();
-        _bindings.at(binding) = std::move(resources);
-        // 公開後に別の参照から書き換えられた set は、最新の binding を使う通常経路に戻す。
-        _fixed.reset();
     }
     void ResourceUseGroup::record(const CommandBuffer& buffer) const {
         const auto completion = buffer.completion();
         if (!completion || completion.status() != Completion::Status::PENDING)
             throw std::logic_error("Tracked descriptor sets require a recording phase");
-        if (_owner)
-            completion.retain(_owner);
+        const auto set = _set.lock();
+        if (!set || !set->descriptor_set)
+            throw std::logic_error("Descriptor resource has been destroyed");
+        if (!buffer.data_ || !buffer.data_->command_pool || buffer.data_->command_pool.owner()->device != set->pool->device)
+            throw std::invalid_argument("Descriptor set belongs to another device");
+        impl::CompletionRetention owner(buffer, 1);
+        owner.add(set);
+        owner.commit();
         _state.mark_used(completion);
         if (_fixed) {
             impl::CompletionRetention retention(buffer, _fixed->blocks.size());
@@ -148,12 +151,12 @@ namespace VSL_NAMESPACE {
             }
             retention.commit();
             for (const auto index : _fixed->external)
-                for (const auto& resource : _bindings[index])
-                    resource.record(buffer);
+                for (const auto& resource : _bindings[index].elements)
+                    resource.use.record(buffer);
             return;
         }
         for (const auto& binding : _bindings)
-            for (const auto& resource : binding)
-                resource.record(buffer);
+            for (const auto& resource : binding.elements)
+                resource.use.record(buffer);
     }
 } // namespace VSL_NAMESPACE

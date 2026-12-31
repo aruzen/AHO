@@ -197,7 +197,7 @@ namespace VSL_NAMESPACE::typed {
         commands.reserve(sizeof...(Sets));
         size_t set_index = 0;
         (commands.emplace_back(sets.backend(), graphic_resource::BindingDestination::GRAPHICS, _pipeline,
-                               Resources::SET_NUMBERS[set_index++], sets.resource_use()),
+                               Resources::SET_NUMBERS[set_index++]),
          ...);
         return TypedVertexBinding<Input, Resources, Pushes, true, pushed>(*this, std::move(commands), _pushes);
     }

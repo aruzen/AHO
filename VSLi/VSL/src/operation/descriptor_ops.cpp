@@ -9,6 +9,38 @@ namespace VSL_NAMESPACE::operation {
         destroy_binding_layout(device.device, value);
     }
 
+    vk::DescriptorPool create_descriptor_pool(vk::Device device, std::uint32_t max_sets, std::span<const vk::DescriptorPoolSize> sizes) {
+        vk::DescriptorPoolCreateInfo info{};
+        info.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
+        info.maxSets = max_sets;
+        info.poolSizeCount = static_cast<std::uint32_t>(sizes.size());
+        info.pPoolSizes = sizes.data();
+        return device.createDescriptorPool(info);
+    }
+
+    void destroy_descriptor_pool(vk::Device device, vk::DescriptorPool& pool) noexcept {
+        if (pool)
+            device.destroyDescriptorPool(pool);
+        pool = nullptr;
+    }
+
+    vk::Result allocate_descriptor_sets(vk::Device device, vk::DescriptorPool pool, std::span<const vk::DescriptorSetLayout> layouts,
+                                        std::span<vk::DescriptorSet> sets) {
+        if (layouts.empty() || layouts.size() != sets.size() || layouts.size() > UINT32_MAX)
+            throw std::invalid_argument("Invalid descriptor allocation batch");
+        vk::DescriptorSetAllocateInfo info{};
+        info.descriptorPool = pool;
+        info.descriptorSetCount = static_cast<std::uint32_t>(layouts.size());
+        info.pSetLayouts = layouts.data();
+        return device.allocateDescriptorSets(&info, sets.data());
+    }
+
+    void free_descriptor_set(vk::Device device, vk::DescriptorPool pool, vk::DescriptorSet& set) noexcept {
+        if (pool && set)
+            (void)device.freeDescriptorSets(pool, 1, &set);
+        set = nullptr;
+    }
+
     void write_descriptor(vk::Device device, const vk::WriteDescriptorSet& write) {
         device.updateDescriptorSets(write, {});
     }

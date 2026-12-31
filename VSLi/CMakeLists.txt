@@ -56,6 +56,7 @@ add_library(VSL STATIC
         VSL/src/private/VSL/operation/buffer_ops.hpp
         VSL/src/operation/submission_ops.cpp
         VSL/src/lifetime/resource_arena.cpp
+        VSL/src/lifetime/descriptor_lifetime.cpp
         VSL/src/private/VSL/lifetime/resource_arena.hpp
         VSL/src/private/VSL/lifetime/resource_placement.hpp
         VSL/src/private/VSL/operation/submission_ops.hpp

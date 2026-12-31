@@ -18,11 +18,10 @@ namespace {
     void validate_pool(const std::shared_ptr<VSL_NAMESPACE::impl::GraphicResourcePoolImpl>& pool) {
         if (!pool || !pool->descriptor_pool)
             throw std::logic_error("Descriptor pool has been destroyed");
-        std::erase_if(pool->resources, [](const auto& resource) { return resource.expired(); });
     }
     void validate_layout(const std::shared_ptr<VSL_NAMESPACE::impl::GraphicResourcePoolImpl>& pool,
                          const VSL_NAMESPACE::graphic_resource::BindingLayout& layout) {
-        if (!layout.data_ || layout.data_.owner()->device != pool->device)
+        if (!layout.data_ || !layout.data_->layout || !layout.data_.owner() || layout.data_.owner()->device != pool->device)
             throw std::invalid_argument("Descriptor layout device mismatch");
     }
     void validate_resource(const std::shared_ptr<VSL_NAMESPACE::impl::GraphicResourceImpl>& resource) {
@@ -113,24 +112,18 @@ std::tuple<bool, VSL_NAMESPACE::graphic_resource::Resource>
 VSL_NAMESPACE::graphic_resource::Pool::bind(VSL_NAMESPACE::graphic_resource::BindingLayout layout) {
     validate_pool(data_);
     validate_layout(data_, layout);
-    auto result = impl::GraphicResourceImpl::Create(data_, layout.data_);
-    data_->resources.reserve(data_->resources.size() + 1);
-    vk::DescriptorSetAllocateInfo alloc_info;
-    alloc_info.descriptorPool = data_->descriptor_pool;
-    alloc_info.descriptorSetCount = 1;
-    alloc_info.pSetLayouts = &layout.data_->layout;
-
-    if (data_->device->device.allocateDescriptorSets(&alloc_info, &result->descriptor_set) != vk::Result::eSuccess) {
+    auto set = impl::GraphicResourceImpl::Create(data_, layout.data_);
+    if (!data_->allocate({&set, 1}))
         return {false, {}};
-    }
-    data_->resources.push_back(result);
-    return {true, {result}};
+    return {true, Resource{std::move(set)}};
 }
 
 std::tuple<bool, std::vector<VSL_NAMESPACE::graphic_resource::Resource>>
 VSL_NAMESPACE::graphic_resource::Pool::bind(size_t n, VSL_NAMESPACE::graphic_resource::BindingLayout layout) {
     validate_pool(data_);
     validate_layout(data_, layout);
+    if (n > MAX_POOL_SIZE)
+        return {false, {}};
     return bind(std::vector(n, layout));
 }
 
@@ -139,36 +132,19 @@ VSL_NAMESPACE::graphic_resource::Pool::bind(std::vector<VSL_NAMESPACE::graphic_r
     validate_pool(data_);
     for (const auto& layout : layouts)
         validate_layout(data_, layout);
-    if (layouts.empty())
-        return {true, {}};
-    std::tuple<bool, std::vector<VSL_NAMESPACE::graphic_resource::Resource>> result{true, {}};
-    auto& [check, resources] = result;
-    resources.resize(layouts.size());
-
-    for (size_t i = 0; i < resources.size(); i++) {
-        auto& r = resources[i];
-        r.data_ = impl::GraphicResourceImpl::Create(data_, layouts[i].data_);
-    }
-
-    auto vk_layouts = layouts | std::views::transform([](const BindingLayout& layout) { return layout.data_->layout; }) | std::ranges::to<std::vector>();
-    vk::DescriptorSetAllocateInfo alloc_info;
-    alloc_info.descriptorPool = data_->descriptor_pool;
-    alloc_info.descriptorSetCount = vk_layouts.size();
-    alloc_info.pSetLayouts = vk_layouts.data();
-
-    data_->resources.reserve(data_->resources.size() + layouts.size());
-    std::vector<vk::DescriptorSet> descriptor_sets(vk_layouts.size());
-    if (data_->device->device.allocateDescriptorSets(&alloc_info, descriptor_sets.data()) != vk::Result::eSuccess)
+    if (layouts.size() > MAX_POOL_SIZE)
         return {false, {}};
-    for (size_t i = 0; i < descriptor_sets.size(); i++) {
-        resources[i].data_->descriptor_set = descriptor_sets[i];
-        data_->resources.push_back(resources[i].data_);
-    }
-    return result;
-}
 
-VSL_NAMESPACE::impl::GraphicResourcePoolImpl::~GraphicResourcePoolImpl() {
-    device->device.destroyDescriptorPool(descriptor_pool);
+    std::vector<Resource> resources(layouts.size());
+    std::vector<std::shared_ptr<impl::GraphicResourceImpl>> sets;
+    sets.reserve(layouts.size());
+    for (const auto& layout : layouts)
+        sets.push_back(impl::GraphicResourceImpl::Create(data_, layout.data_));
+    if (!data_->allocate(sets))
+        return {false, {}};
+    for (size_t i = 0; i < sets.size(); ++i)
+        resources[i].data_ = std::move(sets[i]);
+    return {true, std::move(resources)};
 }
 
 VSL_NAMESPACE::graphic_resource::Pool VSL_NAMESPACE::graphic_resource::Resource::get_pool() {
@@ -257,25 +233,10 @@ namespace VSL_NAMESPACE {
         data_->require_complete();
     }
 
-    impl::GraphicResourceImpl::GraphicResourceImpl(std::shared_ptr<GraphicResourcePoolImpl> parent, BindingLayoutRef schema)
-        : pool(std::move(parent)), layout(std::move(schema)), use(*layout) {}
-
-    std::shared_ptr<impl::GraphicResourceImpl> impl::GraphicResourceImpl::Create(std::shared_ptr<GraphicResourcePoolImpl> parent, BindingLayoutRef schema) {
-        auto set = std::make_shared<GraphicResourceImpl>(std::move(parent), std::move(schema));
-        set->use._set = set;
-        return set;
-    }
-
     void impl::GraphicResourceImpl::require_complete() const {
         for (const auto& binding : use._bindings)
             if (binding.elements.size() != binding.count)
                 throw std::logic_error("Typed descriptor set has uninitialized bindings");
-    }
-
-    void impl::GraphicResourceImpl::invalidate() noexcept {
-        descriptor_set = nullptr;
-        use._fixed.reset();
-        use._bindings.clear();
     }
 
     void impl::GraphicResourceImpl::write(vk::WriteDescriptorSet write, std::vector<DescriptorElement> elements) {
@@ -305,8 +266,3 @@ namespace VSL_NAMESPACE {
         use._fixed.reset();
     }
 } // namespace VSL_NAMESPACE
-
-VSL_NAMESPACE::impl::GraphicResourceImpl::~GraphicResourceImpl() {
-    if (pool && pool->descriptor_pool && descriptor_set)
-        (void)pool->device->device.freeDescriptorSets(pool->descriptor_pool, 1, &descriptor_set);
-}

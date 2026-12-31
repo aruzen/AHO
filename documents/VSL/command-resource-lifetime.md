@@ -47,6 +47,16 @@ phase << pipeline << bind;
 
 従来の `BindGraphicResource(set, dst, pipeline, first, use)` は末尾の `use` を省略してください。独立した `ResourceUseGroup` の構築と `replace` は廃止しました。独自の記録処理では `set.resource_use()->record(buffer)` を native 記録前に呼べます。`resource_use()` は set を保持する共有ポインタを値で返します。公開型が変わるため再ビルドが必要です。
 
+### Pool の割り当てと回収
+
+`Pool::bind` は単一、同一 layout の反復、複数 layout のどの場合も、各 set の CPU 側の実体と登録領域を先に用意します。Vulkan の割り当てが成功したら全件を登録します。空の一括要求は成功し、残りの set 枠を超える要求は `false` と空の結果を返します。上限は `MAX_POOL_SIZE` で、descriptor の種類ごとの容量も別に必要です。
+
+`ManagerInterface::make` と組み込み manager の `allocate` は、初期書き込みを含めて失敗時にその呼び出しが作った set と pool を回収します。`OverAllocateManager` で既存の pool を再利用した場合は、今回割り当てた set だけを解放します。manager と pool の並行変更は呼び出し側で排他してください。
+
+通常は set が親 pool と layout を保持し、最後の set 所有者が離れると個別に解放します。pool から set への参照は弱参照です。`manager.destroy(pool)` では全 set の使用終了を確認してから pool をまとめて破棄し、残っている set の別名を無効化します。使用中の set が一つでもあれば、manager と再利用用の一覧を変更する前に拒否します。
+
+公開 API の呼び方は同じです。manager に巻き戻し用の仮想関数が加わったため、派生クラスを含めて再ビルドしてください。独自に pool のキャッシュを追加する派生クラスでは、`rollback_pools(count)` で追加分のキャッシュを外し、基底の巻き戻しも行ってください。
+
 ## 画像転送と Buffer の物理世代
 
 `CopyBufferToImage`、`CopyBufferToArrayImage`、`ImageUpload` は構築時の転送元を、`CopyImageToBuffer` と `ImageReadback` は構築時の転送先を保持します。元の変数を再代入してもコマンドの対象は変わりません。コマンド作成時点では CPU 更新が可能です。Phase に記録すると、対象の世代への `Buffer::copy()` と `BufferAccessor::copy()` は使用完了または取消まで拒否されます。

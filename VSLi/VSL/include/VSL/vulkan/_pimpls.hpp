@@ -6,6 +6,7 @@
 #include "sampler.hpp"
 
 #include <compare>
+#include <span>
 
 #ifdef _MSC_VER
 #define VK_USE_PLATFORM_WIN32_KHR
@@ -343,6 +344,9 @@ namespace VSL_NAMESPACE::impl {
         vk::DescriptorPool descriptor_pool;
         std::vector<std::weak_ptr<GraphicResourceImpl>> resources;
 
+        bool allocate(std::span<const std::shared_ptr<GraphicResourceImpl>> sets);
+        void require_idle() const;
+        void invalidate() noexcept;
         ~GraphicResourcePoolImpl();
     };
 

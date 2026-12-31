@@ -29,6 +29,28 @@ namespace {
         if (!resource || !resource->pool || !resource->pool->descriptor_pool || !resource->descriptor_set)
             throw std::logic_error("Descriptor resource has been destroyed");
     }
+
+    vk::WriteDescriptorSet prepare_write(const std::shared_ptr<VSL_NAMESPACE::impl::GraphicResourceImpl>& resource,
+                                         size_t binding, std::optional<VSL_NAMESPACE::graphic_resource::Type> type) {
+        validate_resource(resource);
+        if (binding > UINT32_MAX)
+            throw std::out_of_range("Descriptor binding exceeds uint32_t");
+        vk::WriteDescriptorSet write{};
+        write.dstBinding = static_cast<std::uint32_t>(binding);
+        write.descriptorCount = 1;
+        if (type) {
+            write.descriptorType = static_cast<vk::DescriptorType>(*type);
+        } else {
+            if (!resource->layout)
+                throw VSL_NAMESPACE::exceptions::RuntimeException("LayoutNotFound", "Layout not found!");
+            const auto& bindings = resource->layout->layout_bindings;
+            const auto found = std::ranges::find(bindings, binding, &vk::DescriptorSetLayoutBinding::binding);
+            if (found == bindings.end())
+                throw VSL_NAMESPACE::exceptions::RuntimeException("BindingNotFound", "Descriptor binding not found!");
+            write.descriptorType = found->descriptorType;
+        }
+        return write;
+    }
 } // namespace
 
 VSL_NAMESPACE::graphic_resource::BindingLayout::BindingLayout(VSL_NAMESPACE::LogicalDeviceAccessor device,
@@ -91,9 +113,8 @@ std::tuple<bool, VSL_NAMESPACE::graphic_resource::Resource>
 VSL_NAMESPACE::graphic_resource::Pool::bind(VSL_NAMESPACE::graphic_resource::BindingLayout layout) {
     validate_pool(data_);
     validate_layout(data_, layout);
-    auto result = std::make_shared<impl::GraphicResourceImpl>();
-    result->pool = data_;
-    result->layout = layout.data_;
+    auto result = impl::GraphicResourceImpl::Create(data_, layout.data_);
+    data_->resources.reserve(data_->resources.size() + 1);
     vk::DescriptorSetAllocateInfo alloc_info;
     alloc_info.descriptorPool = data_->descriptor_pool;
     alloc_info.descriptorSetCount = 1;
@@ -110,31 +131,7 @@ std::tuple<bool, std::vector<VSL_NAMESPACE::graphic_resource::Resource>>
 VSL_NAMESPACE::graphic_resource::Pool::bind(size_t n, VSL_NAMESPACE::graphic_resource::BindingLayout layout) {
     validate_pool(data_);
     validate_layout(data_, layout);
-    if (n == 0)
-        return {true, {}};
-    std::tuple<bool, std::vector<VSL_NAMESPACE::graphic_resource::Resource>> result{true, {}};
-    auto& [check, resources] = result;
-    resources.resize(n);
-
-    auto vk_layouts = std::vector(n, layout.data_->layout);
-
-    vk::DescriptorSetAllocateInfo alloc_info;
-    alloc_info.descriptorPool = data_->descriptor_pool;
-    alloc_info.descriptorSetCount = vk_layouts.size();
-    alloc_info.pSetLayouts = vk_layouts.data();
-
-    std::vector<vk::DescriptorSet> descriptor_sets;
-    descriptor_sets.resize(vk_layouts.size());
-    if (data_->device->device.allocateDescriptorSets(&alloc_info, descriptor_sets.data()) != vk::Result::eSuccess)
-        return {false, {}};
-    for (size_t i = 0; i < descriptor_sets.size(); i++) {
-        resources[i] = Resource{std::make_shared<impl::GraphicResourceImpl>()};
-        resources[i].data_->pool = data_;
-        resources[i].data_->layout = layout.data_;
-        resources[i].data_->descriptor_set = descriptor_sets[i];
-        data_->resources.push_back(resources[i].data_);
-    }
-    return result;
+    return bind(std::vector(n, layout));
 }
 
 std::tuple<bool, std::vector<VSL_NAMESPACE::graphic_resource::Resource>>
@@ -150,9 +147,7 @@ VSL_NAMESPACE::graphic_resource::Pool::bind(std::vector<VSL_NAMESPACE::graphic_r
 
     for (size_t i = 0; i < resources.size(); i++) {
         auto& r = resources[i];
-        r.data_ = std::make_shared<impl::GraphicResourceImpl>();
-        r.data_->pool = this->data_;
-        r.data_->layout = layouts[i].data_;
+        r.data_ = impl::GraphicResourceImpl::Create(data_, layouts[i].data_);
     }
 
     auto vk_layouts = layouts | std::views::transform([](const BindingLayout& layout) { return layout.data_->layout; }) | std::ranges::to<std::vector>();
@@ -161,6 +156,7 @@ VSL_NAMESPACE::graphic_resource::Pool::bind(std::vector<VSL_NAMESPACE::graphic_r
     alloc_info.descriptorSetCount = vk_layouts.size();
     alloc_info.pSetLayouts = vk_layouts.data();
 
+    data_->resources.reserve(data_->resources.size() + layouts.size());
     std::vector<vk::DescriptorSet> descriptor_sets(vk_layouts.size());
     if (data_->device->device.allocateDescriptorSets(&alloc_info, descriptor_sets.data()) != vk::Result::eSuccess)
         return {false, {}};
@@ -181,10 +177,14 @@ VSL_NAMESPACE::graphic_resource::Pool VSL_NAMESPACE::graphic_resource::Resource:
 
 void VSL_NAMESPACE::graphic_resource::Resource::update(const VSL_NAMESPACE::BufferAccessor* buffer, size_t binding, std::optional<Type> type,
                                                        size_t offset, std::optional<size_t> size) {
-    validate_resource(data_);
-    if (!buffer || !buffer->backend() || buffer->backend().owner()->device != data_->pool->device)
+    auto write = prepare_write(data_, binding, type);
+    if (!buffer || !buffer->backend() || !buffer->backend().owner() || buffer->backend().owner()->device != data_->pool->device)
         throw std::invalid_argument("Descriptor buffer device mismatch");
     const auto storage = buffer->backend();
+    const bool uniform = write.descriptorType == vk::DescriptorType::eUniformBuffer || write.descriptorType == vk::DescriptorType::eUniformBufferDynamic;
+    const bool storage_buffer = write.descriptorType == vk::DescriptorType::eStorageBuffer || write.descriptorType == vk::DescriptorType::eStorageBufferDynamic;
+    if ((!uniform && !storage_buffer) || !contain(storage->usage, uniform ? MemoryType::UNIFORM_BUFFER : MemoryType::STORAGE_BUFFER))
+        throw std::invalid_argument("Descriptor buffer type/usage mismatch");
     const auto buffer_size = storage->requirement_size;
     if (offset >= buffer_size)
         throw VSL_NAMESPACE::exceptions::RuntimeException("BufferRange", "Buffer descriptor range starts outside the buffer");
@@ -197,110 +197,114 @@ void VSL_NAMESPACE::graphic_resource::Resource::update(const VSL_NAMESPACE::Buff
     buffer_info.offset = offset;
     buffer_info.range = range;
 
-    vk::WriteDescriptorSet descriptor_write;
-    descriptor_write.dstSet = this->data_->descriptor_set;
-    descriptor_write.dstBinding = binding;
-    descriptor_write.dstArrayElement = 0;
-    if (type)
-        descriptor_write.descriptorType = (vk::DescriptorType)type.value();
-    else {
-        const auto layout = data_->layout;
-        if (!layout)
-            throw VSL_NAMESPACE::exceptions::RuntimeException("LayoutNotFound", "Layout not found!",
-                                                              std::source_location::current());
-        const auto found = std::ranges::find(layout->layout_bindings, binding,
-                                             &vk::DescriptorSetLayoutBinding::binding);
-        if (found == layout->layout_bindings.end())
-            throw VSL_NAMESPACE::exceptions::RuntimeException("BindingNotFound", "Descriptor binding not found!");
-        descriptor_write.descriptorType = found->descriptorType;
-    }
-    descriptor_write.descriptorCount = 1;
-    descriptor_write.pBufferInfo = &buffer_info;
-    descriptor_write.pImageInfo = nullptr;       // Optional
-    descriptor_write.pTexelBufferView = nullptr; // Optional
-
-    auto owners = std::vector<std::shared_ptr<void>>{storage.owner()};
-    data_->bindings[static_cast<std::uint32_t>(binding)] = std::move(owners);
-    data_->pool->device->device.updateDescriptorSets({descriptor_write}, {});
+    write.pBufferInfo = &buffer_info;
+    data_->write(write, {{{storage.use_state(), {}}, {}, {}}});
 }
 
 void VSL_NAMESPACE::graphic_resource::Resource::update(VSL_NAMESPACE::ImageAccessor image, size_t binding, std::optional<Type> type) {
-    validate_resource(data_);
-    if (!image.data_ || image.data_.owner()->device != data_->pool->device)
+    auto write = prepare_write(data_, binding, type);
+    if (!image.data_ || !image.data_.owner() || image.data_.owner()->device != data_->pool->device)
         throw std::invalid_argument("Descriptor image device mismatch");
     vk::DescriptorImageInfo image_info;
     image_info.imageView = image.data_->view;
     image_info.imageLayout = vk::ImageLayout::eGeneral;
 
-    vk::WriteDescriptorSet descriptor_write;
-    descriptor_write.dstSet = this->data_->descriptor_set;
-    descriptor_write.dstBinding = binding;
-    descriptor_write.dstArrayElement = 0;
-    if (type) {
-        descriptor_write.descriptorType = (vk::DescriptorType)type.value();
-        goto found_type;
-    } else {
-        if (data_->layout) {
-            auto layout = data_->layout;
-            for (const auto& lb : layout->layout_bindings)
-                if (lb.binding == binding) {
-                    descriptor_write.descriptorType = lb.descriptorType;
-                    goto found_type;
-                }
-        }
-    }
-    throw VSL_NAMESPACE::exceptions::RuntimeException("LayoutNotFound", "Layout not found!", std::source_location::current());
-found_type:
-
-    descriptor_write.descriptorCount = 1;
-    descriptor_write.pBufferInfo = nullptr;
-    descriptor_write.pImageInfo = &image_info;
-    descriptor_write.pTexelBufferView = nullptr; // Optional
-
-    data_->bindings[static_cast<std::uint32_t>(binding)] = {image.data_.owner()};
-    data_->pool->device->device.updateDescriptorSets({descriptor_write}, {});
+    const bool valid = (write.descriptorType == vk::DescriptorType::eSampledImage && contain(image.data_->usage, ImageType::SAMPLED)) ||
+                       (write.descriptorType == vk::DescriptorType::eStorageImage && contain(image.data_->usage, ImageType::STORAGE)) ||
+                       (write.descriptorType == vk::DescriptorType::eInputAttachment && contain(image.data_->usage, ImageType::INPUT_ATTACHMENT));
+    if (!valid)
+        throw std::invalid_argument("Descriptor image type/usage mismatch");
+    write.pImageInfo = &image_info;
+    data_->write(write, {{{}, image.data_.owner(), {}}});
 }
 
 void VSL_NAMESPACE::graphic_resource::Resource::update(VSL_NAMESPACE::ImageAccessor image, SamplerAccessor sampler,
                                                        size_t binding, std::optional<Type> type) {
-    validate_resource(data_);
-    if (!image.data_ || image.data_.owner()->device != data_->pool->device)
+    auto write = prepare_write(data_, binding, type);
+    if (!image.data_ || !image.data_.owner() || image.data_.owner()->device != data_->pool->device)
         throw std::invalid_argument("Descriptor image device mismatch");
     vk::DescriptorImageInfo image_info;
     image_info.imageView = image.data_->view;
     image_info.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-    if (!sampler.data_ || sampler.data_.owner()->device != data_->pool->device)
+    if (!sampler.data_ || !sampler.data_.owner() || sampler.data_.owner()->device != data_->pool->device)
         throw std::invalid_argument("Descriptor sampler device mismatch");
     image_info.sampler = sampler.data_->sampler;
 
-    vk::WriteDescriptorSet descriptor_write;
-    descriptor_write.dstSet = this->data_->descriptor_set;
-    descriptor_write.dstBinding = binding;
-    descriptor_write.dstArrayElement = 0;
-    if (type) {
-        descriptor_write.descriptorType = (vk::DescriptorType)type.value();
-        goto found_type;
-    } else {
-        if (data_->layout) {
-            auto layout = data_->layout;
-            for (const auto& lb : layout->layout_bindings)
-                if (lb.binding == binding) {
-                    descriptor_write.descriptorType = lb.descriptorType;
-                    goto found_type;
-                }
-        }
+    write.pImageInfo = &image_info;
+    // 分離した binding でもこの overload を使える。Vulkan が参照する側だけを保持する。
+    if (write.descriptorType == vk::DescriptorType::eSampler) {
+        data_->write(write, {{{}, {}, sampler.data_.owner()}});
+        return;
     }
-    throw VSL_NAMESPACE::exceptions::RuntimeException("LayoutNotFound", "Layout not found!", std::source_location::current());
-found_type:
-
-    descriptor_write.descriptorCount = 1;
-    descriptor_write.pBufferInfo = nullptr;
-    descriptor_write.pImageInfo = &image_info;
-    descriptor_write.pTexelBufferView = nullptr; // Optional
-
-    data_->bindings[static_cast<std::uint32_t>(binding)] = {image.data_.owner(), sampler.data_.owner()};
-    data_->pool->device->device.updateDescriptorSets({descriptor_write}, {});
+    if (!contain(image.data_->usage, ImageType::SAMPLED))
+        throw std::invalid_argument("Descriptor texture usage mismatch");
+    if (write.descriptorType == vk::DescriptorType::eSampledImage)
+        data_->write(write, {{{}, image.data_.owner(), {}}});
+    else if (write.descriptorType == vk::DescriptorType::eCombinedImageSampler)
+        data_->write(write, {{{}, image.data_.owner(), sampler.data_.owner()}});
+    else
+        throw std::invalid_argument("Descriptor texture type mismatch");
 }
+
+namespace VSL_NAMESPACE {
+    std::shared_ptr<ResourceUseGroup> graphic_resource::Resource::resource_use() const {
+        validate_resource(data_);
+        return {data_, &data_->use};
+    }
+
+    void graphic_resource::Resource::require_complete() const {
+        validate_resource(data_);
+        data_->require_complete();
+    }
+
+    impl::GraphicResourceImpl::GraphicResourceImpl(std::shared_ptr<GraphicResourcePoolImpl> parent, BindingLayoutRef schema)
+        : pool(std::move(parent)), layout(std::move(schema)), use(*layout) {}
+
+    std::shared_ptr<impl::GraphicResourceImpl> impl::GraphicResourceImpl::Create(std::shared_ptr<GraphicResourcePoolImpl> parent, BindingLayoutRef schema) {
+        auto set = std::make_shared<GraphicResourceImpl>(std::move(parent), std::move(schema));
+        set->use._set = set;
+        return set;
+    }
+
+    void impl::GraphicResourceImpl::require_complete() const {
+        for (const auto& binding : use._bindings)
+            if (binding.elements.size() != binding.count)
+                throw std::logic_error("Typed descriptor set has uninitialized bindings");
+    }
+
+    void impl::GraphicResourceImpl::invalidate() noexcept {
+        descriptor_set = nullptr;
+        use._fixed.reset();
+        use._bindings.clear();
+    }
+
+    void impl::GraphicResourceImpl::write(vk::WriteDescriptorSet write, std::vector<DescriptorElement> elements) {
+        use.require_idle();
+        if (!descriptor_set || !pool || !pool->descriptor_pool)
+            throw std::logic_error("Descriptor resource has been destroyed");
+        const auto binding = std::ranges::find(use._bindings, write.dstBinding, &ResourceUseGroup::Binding::number);
+        if (binding == use._bindings.end() || vk::DescriptorType(binding->type) != write.descriptorType || elements.size() > binding->count)
+            throw std::invalid_argument("Descriptor binding does not match layout");
+        if (elements.empty() || elements.size() != write.descriptorCount || write.dstArrayElement)
+            throw std::invalid_argument("Invalid descriptor array write");
+        const auto& self = use._set;
+        const auto cyclic = [&](const std::shared_ptr<void>& owner) {
+            return !owner.owner_before(self) && !self.owner_before(owner);
+        };
+        for (const auto& entry : elements)
+            if (cyclic(entry.use.owner) || cyclic(entry.use.state) || cyclic(entry.storage) || cyclic(entry.sampler))
+                throw std::invalid_argument("Descriptor cannot own itself");
+
+        // 通常の update は配列の先頭だけを書き換える。残りの要素の所有と状態を維持する。
+        auto& current = binding->elements;
+        if (elements.size() < current.size())
+            elements.insert(elements.end(), current.begin() + elements.size(), current.end());
+        write.dstSet = descriptor_set;
+        operation::write_descriptor(pool->device->device, write);
+        current.swap(elements);
+        use._fixed.reset();
+    }
+} // namespace VSL_NAMESPACE
 
 VSL_NAMESPACE::impl::GraphicResourceImpl::~GraphicResourceImpl() {
     if (pool && pool->descriptor_pool && descriptor_set)

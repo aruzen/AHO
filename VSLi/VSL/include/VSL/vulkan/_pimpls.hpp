@@ -351,7 +351,14 @@ namespace VSL_NAMESPACE::impl {
         BindingLayoutRef layout;
 
         vk::DescriptorSet descriptor_set;
-        std::map<std::uint32_t, std::vector<std::shared_ptr<void>>> bindings;
+        ResourceUseGroup use;
+
+        // 配列要素の所有と使用状態は同じ更新で公開する。set 自身への強参照は保存しない。
+        explicit GraphicResourceImpl(std::shared_ptr<GraphicResourcePoolImpl> parent, BindingLayoutRef schema);
+        static std::shared_ptr<GraphicResourceImpl> Create(std::shared_ptr<GraphicResourcePoolImpl> parent, BindingLayoutRef schema);
+        void write(vk::WriteDescriptorSet write, std::vector<DescriptorElement> elements);
+        void require_complete() const;
+        void invalidate() noexcept;
 
         ~GraphicResourceImpl();
     };

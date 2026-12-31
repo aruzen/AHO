@@ -6,6 +6,9 @@
 #include <vector>
 
 namespace VSL_NAMESPACE {
+    namespace graphic_resource {
+        enum class Type : unsigned int;
+    }
     namespace typed::detail {
         struct StaticPlacement;
     }
@@ -48,9 +51,17 @@ namespace VSL_NAMESPACE {
         void record(const CommandBuffer& buffer) const;
     };
 
+    namespace impl {
+        struct DescriptorElement {
+            ResourceUse use;
+            std::shared_ptr<void> storage, sampler;
+        };
+    } // namespace impl
+
     // Descriptor bindings are read at recording time, including updates made after bind_resources().
     class ResourceUseGroup {
         friend struct typed::detail::StaticPlacement;
+        friend struct impl::GraphicResourceImpl;
         struct BlockUse {
             std::shared_ptr<void> owner;
             void (*mark)(void*, const Completion&);
@@ -60,14 +71,21 @@ namespace VSL_NAMESPACE {
             std::vector<size_t> external;
         };
         ResourceUseState _state;
-        std::shared_ptr<void> _owner;
-        std::vector<std::vector<ResourceUse>> _bindings;
+        // set 内からは弱参照だけを持つ。外部の group は set と同じ control block の alias。
+        std::weak_ptr<impl::GraphicResourceImpl> _set;
+        // 配列の位置は layout の宣言順。binding 番号は疎でもよい。
+        struct Binding {
+            std::uint32_t number, count;
+            graphic_resource::Type type;
+            std::vector<impl::DescriptorElement> elements;
+        };
+        std::vector<Binding> _bindings;
         std::unique_ptr<const FixedRecording> _fixed;
 
+        explicit ResourceUseGroup(const impl::ResourceBindingLayoutImpl& layout);
+
     public:
-        explicit ResourceUseGroup(size_t bindings, std::shared_ptr<void> owner = {});
         void require_idle() const;
-        void replace(size_t binding, std::vector<ResourceUse> resources);
         void record(const CommandBuffer& buffer) const;
         size_t fixed_block_count() const noexcept { return _fixed ? _fixed->blocks.size() : 0; }
     };

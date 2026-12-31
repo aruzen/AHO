@@ -140,16 +140,27 @@ namespace {
         EXPECT_EQ(batch.statistics().pipeline_binds, 1u);
         EXPECT_EQ(batch.statistics().descriptor_binds, 1u);
         EXPECT_EQ(batch.statistics().dispatches, 2u);
+        // batch 作成後、記録までに通常の VSL から更新された世代を使用する。
+        t::TypedStorageBuffer<std::uint32_t> replacement(device, zero);
+        auto raw = set.backend();
+        raw.update(&replacement.backend());
         auto manager = make_manager();
         {
             auto phase = manager.start_phase<vsl::ComputePhase>();
             phase << batch;
+            EXPECT_FALSE(output.backend().backend().use_state()->busy());
+            EXPECT_TRUE(replacement.backend().backend().use_state()->busy());
+            EXPECT_THROW(set.write<0>(output), std::logic_error);
+            EXPECT_THROW(raw.update(&output.backend()), std::logic_error);
             auto native = manager.get_buffer();
             vk::MemoryBarrier barrier{.srcAccessMask = vk::AccessFlagBits::eShaderWrite, .dstAccessMask = vk::AccessFlagBits::eHostRead};
             native.data_->command_buffers[native.get_current_buffer_idx()].pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eHost, {}, barrier, {}, {});
+            ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+            ASSERT_TRUE(phase.completion().wait());
         }
-        device.data_->device.waitIdle();
-        auto mapped = output.backend().data();
+        EXPECT_NO_THROW(raw.update(&output.backend()));
+        EXPECT_NO_THROW(set.write<0>(output));
+        auto mapped = replacement.backend().data();
         const auto* actual = static_cast<const std::uint32_t*>(mapped.data);
         for (size_t i = 0; i < 4; ++i) {
             EXPECT_EQ(actual[i], 10u + i);

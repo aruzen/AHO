@@ -32,6 +32,21 @@ command ringの破棄時に使用の終了を確認できない送信は、nativ
 
 独自コマンドは`buffer.retain(owner)`をnative記録より先に呼んでください。Phaseを通さない手動記録ではretainは保持を追加しません。従来どおり呼び出し側でGPU完了まで所有してください。shared_ptrで渡したコマンド自体の保存は行いません。CommandManagerなどをコマンドが所有する場合の循環を避け、使用するリソースを明示的に保持します。
 
+## Descriptor set の更新と記録
+
+`BindGraphicResource` は作成時に set を保持し、Phase への記録時にその時点の binding を使用します。`TypedDescriptorSet::write` と `GraphicResource::update` は同じ set の初期化状況、所有者、使用状態を更新します。次の例では記録時に `replacement` の物理世代を登録します。
+
+```cpp
+auto raw = set.backend();
+auto bind = vsl::command::BindGraphicResource(raw, vsl::graphic_resource::BindingDestination::COMPUTE);
+raw.update(&replacement.backend(), 0);
+phase << pipeline << bind;
+```
+
+記録から完了の観測または取消まで、この set への両経路からの更新と所属 pool の明示破棄は `std::logic_error` になります。使用中の Buffer への CPU コピーも拒否します。完了または取消で送信による set の保持を外します。set 自体は更新または破棄まで binding の資源を所有します。Phase 外の記録では、所有と同期を呼び出し側で管理してください。
+
+従来の `BindGraphicResource(set, dst, pipeline, first, use)` は末尾の `use` を省略してください。独立した `ResourceUseGroup` の構築と `replace` は廃止しました。独自の記録処理では `set.resource_use()->record(buffer)` を native 記録前に呼べます。`resource_use()` は set を保持する共有ポインタを値で返します。公開型が変わるため再ビルドが必要です。
+
 ## 画像転送と Buffer の物理世代
 
 `CopyBufferToImage`、`CopyBufferToArrayImage`、`ImageUpload` は構築時の転送元を、`CopyImageToBuffer` と `ImageReadback` は構築時の転送先を保持します。元の変数を再代入してもコマンドの対象は変わりません。コマンド作成時点では CPU 更新が可能です。Phase に記録すると、対象の世代への `Buffer::copy()` と `BufferAccessor::copy()` は使用完了または取消まで拒否されます。

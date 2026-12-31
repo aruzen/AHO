@@ -241,12 +241,12 @@ namespace {
         EXPECT_TRUE(bias.use_state()->busy());
         EXPECT_FALSE(first.use_state()->busy());
         EXPECT_FALSE(second.use_state()->busy());
-        EXPECT_EQ(retained.size(), before + 2);
+        EXPECT_EQ(retained.size(), before + 3); // 2 blocks と set
         ASSERT_EQ(frame.set<5>().resource_use()->fixed_block_count(), 1u);
         frame.set<5>().resource_use()->record(commands);
         EXPECT_TRUE(first.use_state()->busy());
         EXPECT_TRUE(second.use_state()->busy());
-        EXPECT_EQ(retained.size(), before + 2);
+        EXPECT_EQ(retained.size(), before + 4); // 同じ block と別の set
         phase.cancel();
         EXPECT_TRUE(retained.empty());
         EXPECT_FALSE(first.use_state()->busy());
@@ -272,6 +272,29 @@ namespace {
         EXPECT_THROW(alias.write<0>(replacement), std::logic_error);
         phase.cancel();
         EXPECT_FALSE(replacement.backend().backend().use_state()->busy());
+    }
+
+    TEST_F(TypedBundleVulkanIntegrationTest, RawAliasUpdatesTheSparseBindingAndDiscardsOffsetsOnlyOnSuccess) {
+        auto manager = make_manager().independent(1);
+        CountingManager descriptors(device);
+        Bundle bundle(manager, descriptors, sizes());
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        const auto& frame = bundle.get(phase);
+        auto set = frame.set<2>();
+        auto raw = set.backend();
+        const auto& group = set.resource_use();
+        t::TypedStorageBuffer<std::uint32_t> replacement(device, 19u);
+        EXPECT_ANY_THROW(raw.update(&replacement.backend(), 99));
+        EXPECT_THROW(raw.update(&replacement.backend(), 3, vsl::graphic_resource::Type::UNIFORM_BUFFER), std::invalid_argument);
+        ASSERT_EQ(group->fixed_block_count(), 2u);
+        raw.update(&replacement.backend(), 3);
+        EXPECT_EQ(group->fixed_block_count(), 0u);
+        group->record(manager.get_buffer());
+        EXPECT_TRUE(replacement.backend().backend().use_state()->busy());
+        EXPECT_FALSE((frame.buffer<2, 3>().backend().backend().use_state()->busy()));
+        EXPECT_THROW(raw.update(&replacement.backend(), 3), std::logic_error);
+        phase.cancel();
+        EXPECT_NO_THROW(raw.update(&replacement.backend(), 3));
     }
 
     TEST_F(TypedBundleVulkanIntegrationTest, StaticSetStillObservesExternalUpdates) {

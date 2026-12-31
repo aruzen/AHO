@@ -116,9 +116,7 @@ namespace VSL_NAMESPACE::typed {
     template<typename Spec_>
     class TypedDescriptorSet {
         GraphicResource _resource;
-        std::shared_ptr<std::array<bool, Spec_::BINDING_COUNT>> _initialized;
         LogicalDeviceAccessor _device;
-        std::shared_ptr<ResourceUseGroup> _use;
 
     public:
         using Spec = Spec_;
@@ -126,7 +124,7 @@ namespace VSL_NAMESPACE::typed {
         TypedDescriptorSet(LogicalDeviceAccessor device, graphic_resource::ManagerInterface& manager);
         const GraphicResource& backend() const { return _resource; }
         LogicalDeviceAccessor device() const { return _device; }
-        const std::shared_ptr<ResourceUseGroup>& resource_use() const { return _use; }
+        std::shared_ptr<ResourceUseGroup> resource_use() const { return _resource.resource_use(); }
         void require_complete() const;
         template<std::uint32_t binding, typename Value>
         requires(detail::descriptor_matches<typename Spec_::template Binding<binding>, Value>() && Spec_::template Binding<binding>::POINT.amount == 1)
@@ -223,44 +221,32 @@ namespace VSL_NAMESPACE::typed {
     }
     template<typename Spec>
     TypedDescriptorSet<Spec>::TypedDescriptorSet(LogicalDeviceAccessor device, graphic_resource::ManagerInterface& manager)
-        : _initialized(std::make_shared<std::array<bool, Spec::BINDING_COUNT>>()), _device(device) {
+        : _device(device) {
         graphic_resource::BindingLayout layout(device, std::vector<graphic_resource::BindingPoint>(Spec::POINTS.begin(), Spec::POINTS.end()));
         auto [pools, resources] = manager.allocate({layout});
         if (resources.size() != 1)
             throw std::runtime_error("Typed descriptor allocation failed");
         _resource = resources.front();
-        _use = std::make_shared<ResourceUseGroup>(Spec::BINDING_COUNT, _resource.data_);
     }
     template<typename Spec>
     void TypedDescriptorSet<Spec>::require_complete() const {
-        if (!std::ranges::all_of(*_initialized, [](bool value) { return value; }))
-            throw std::logic_error("Typed descriptor set has uninitialized bindings");
+        _resource.require_complete();
     }
     template<typename Spec_>
     template<std::uint32_t binding, typename Value>
     requires(detail::descriptor_matches<typename Spec_::template Binding<binding>, Value>() && Spec_::template Binding<binding>::POINT.amount == 1)
     void TypedDescriptorSet<Spec_>::write(const Value& value) {
-        _use->require_idle();
         const auto descriptor = value.descriptor();
-        std::vector<ResourceUse> uses{descriptor.use};
         detail::write_descriptor(_resource, Spec::template Binding<binding>::POINT, std::span(&descriptor, 1));
-        _use->replace(Spec::BindingIndex(binding), std::move(uses));
-        (*_initialized)[Spec::BindingIndex(binding)] = true;
     }
     template<typename Spec_>
     template<std::uint32_t binding, typename Value, size_t count>
     requires(detail::descriptor_matches<typename Spec_::template Binding<binding>, Value>() && Spec_::template Binding<binding>::POINT.amount == count)
     void TypedDescriptorSet<Spec_>::write(const std::array<Value, count>& values) {
-        _use->require_idle();
         std::array<detail::DescriptorValue, count> descriptors{};
-        std::vector<ResourceUse> uses;
-        uses.reserve(count);
         for (size_t i = 0; i < count; ++i) {
             descriptors[i] = values[i].descriptor();
-            uses.push_back(descriptors[i].use);
         }
         detail::write_descriptor(_resource, Spec::template Binding<binding>::POINT, descriptors);
-        _use->replace(Spec::BindingIndex(binding), std::move(uses));
-        (*_initialized)[Spec::BindingIndex(binding)] = true;
     }
 } // namespace VSL_NAMESPACE::typed

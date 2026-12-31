@@ -9,6 +9,10 @@ namespace VSL_NAMESPACE::operation {
         destroy_binding_layout(device.device, value);
     }
 
+    void write_descriptor(vk::Device device, const vk::WriteDescriptorSet& write) {
+        device.updateDescriptorSets(write, {});
+    }
+
     void create_binding_layout(vk::Device device, impl::ResourceBindingLayoutImpl& target) {
         vk::DescriptorSetLayoutCreateInfo info;
         info.bindingCount = static_cast<std::uint32_t>(target.layout_bindings.size());

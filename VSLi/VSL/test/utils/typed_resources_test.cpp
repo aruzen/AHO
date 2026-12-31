@@ -95,6 +95,46 @@ namespace {
         }));
     }
 
+    TEST_F(TypedDescriptorComputeVulkanIntegrationTest, RawPrefixUpdatePreservesTheRemainingArrayElements) {
+        vsl::GraphicResourceManager resources(device);
+        t::TypedDescriptorSet<Tints> set(device, resources);
+        auto raw = set.backend();
+        t::TypedUniformBuffer<Tint> first(device, Tint{}), replacement(device, Tint{});
+        raw.update(&first.backend(), 3);
+        EXPECT_THROW(set.require_complete(), std::logic_error);
+
+        std::weak_ptr<vsl::ResourceUseState> second_use;
+        {
+            t::TypedUniformBuffer<Tint> second(device, Tint{});
+            second_use = second.backend().backend().use_state();
+            set.write<3>(std::array{first, second});
+        }
+        raw.update(&replacement.backend(), 3);
+        EXPECT_NO_THROW(set.require_complete());
+        auto manager = make_manager();
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        set.resource_use()->record(manager.get_buffer());
+        EXPECT_FALSE(first.backend().backend().use_state()->busy());
+        EXPECT_TRUE(replacement.backend().backend().use_state()->busy());
+        ASSERT_FALSE(second_use.expired());
+        EXPECT_TRUE(second_use.lock()->busy());
+        phase.cancel();
+        EXPECT_FALSE(second_use.lock()->busy());
+        set.write<3>(std::array{first, replacement});
+        EXPECT_TRUE(second_use.expired());
+    }
+
+    TEST_F(TypedDescriptorComputeVulkanIntegrationTest, DescriptorRejectsItsOwnOwnerBeforePublishingTheWrite) {
+        using View = t::TypedResourceBufferView<Tint, vsl::graphic_resource::Type::STORAGE_BUFFER>;
+        vsl::GraphicResourceManager resources(device);
+        t::TypedDescriptorSet<Extra> set(device, resources);
+        t::TypedStorageBuffer<Tint> storage(device, Tint{});
+        auto cyclic = View::FromBuffer(storage.backend(), 1, 0, {.owner = set.resource_use()});
+        EXPECT_THROW(set.write<5>(cyclic), std::invalid_argument);
+        EXPECT_THROW(set.require_complete(), std::logic_error);
+        EXPECT_NO_THROW(set.write<5>(storage));
+    }
+
     TEST_F(TypedDescriptorVulkanIntegrationTest, ShaderSchemaMismatchIsRejectedBeforeGraphicsPipelineCreation) {
         using WrongArray = t::DescriptorSet<2, t::UniformBinding<3, TintRecord, vsl::ShaderFlag::VERTEX>>;
         using WrongStage = t::DescriptorSet<2, t::UniformBinding<3, TintRecord, vsl::ShaderFlag::FRAGMENT, 2>>;

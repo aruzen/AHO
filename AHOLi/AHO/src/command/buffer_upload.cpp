@@ -10,7 +10,7 @@ namespace AHO_NAMESPACE::command {
         : _destination(std::move(destination)), _source(std::move(source)), _destination_offset(destination_offset), _source_offset(source_offset), _bytes(bytes) {
     }
 
-    void BufferUpload::invoke(VSL_NAMESPACE::CommandPool pool, VSL_NAMESPACE::CommandBuffer buffer, VSL_NAMESPACE::CommandManager manager) {
+    void BufferUpload::invoke(VSL_NAMESPACE::CommandPool, VSL_NAMESPACE::CommandBuffer buffer, VSL_NAMESPACE::CommandManager manager) {
         auto completion = buffer.completion();
         _destination.check_available(completion);
         if (_destination.device() != manager.get_device())
@@ -26,12 +26,7 @@ namespace AHO_NAMESPACE::command {
             VSL_NAMESPACE::command::CopyBuffer command(
                 &source.native(), &_destination.native(), bytes,
                 source_offset, _destination_offset, _destination.host_readable());
-            command.validate();
-            buffer.retain(source.owner());
-            buffer.retain(_destination.owner());
-            command.invoke(pool, buffer, manager);
-            source.mark_used(completion);
-            _destination.mark_used(completion);
+            command.record(buffer, manager, source.resource_use(), _destination.resource_use());
         };
         if (auto* source = std::get_if<resource::BufferBinding>(&_source)) {
             if (_source_offset > source->size())

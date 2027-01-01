@@ -2,6 +2,8 @@
 #include <VSL/utils/typed_push_constants.hpp>
 #include <VSL/utils/spir_reflector.hpp>
 #include <VSL/vulkan/_pimpls.hpp>
+#include <VSL/operation/pipeline_ops.hpp>
+#include "../vulkan/submission.hpp"
 #include <stdexcept>
 #include <algorithm>
 
@@ -53,8 +55,9 @@ namespace VSL_NAMESPACE::typed::detail {
     }
     void invoke_push_values(PipelineAccessor pipeline, CommandBuffer buffer, std::span<const PushRequirement> requirements, std::span<const std::byte> values) {
         validate_push_values(requirements, values);
-        buffer.retain(pipeline.data_.owner());
+        impl::retain_until_completion(buffer, pipeline.data_.owner());
         const auto& layout = pipeline.data_->layout;
+        const auto command = buffer.data_->command_buffers.at(buffer.get_current_buffer_idx());
         const auto& info = layout->info->pipeline_layout;
         const std::span native_ranges(info.pPushConstantRanges, info.pushConstantRangeCount);
         for (const auto& requirement : requirements) {
@@ -75,8 +78,7 @@ namespace VSL_NAMESPACE::typed::detail {
                 }
                 if (!stages)
                     throw std::logic_error("Typed push schema is not covered by its native layout");
-                buffer.data_->command_buffers[buffer.get_current_buffer_idx()].pushConstants(layout->pipeline_layout,
-                                                                                             stages, cursor, next - cursor, values.data() + requirement.data_offset + cursor - range.offset);
+                operation::push_constants(*layout, command, stages, cursor, next - cursor, values.data() + requirement.data_offset + cursor - range.offset);
                 cursor = next;
             }
         }

@@ -212,6 +212,42 @@ namespace {
         EXPECT_EQ(owner.use_count(), owners);
     }
 
+    TEST_F(CopyBufferVulkanIntegrationTest, ValidatesBothEndsBeforeRegisteringPhysicalAndLogicalUses) {
+        auto manager = make_manager();
+        auto buffer = manager.get_buffer();
+        Native a(device, 4), b(device, 4);
+        const vsl::command::CopyBuffer copy(&a, &b, 4);
+        auto logical = std::make_shared<vsl::ResourceUseState>();
+        const vsl::ResourceUse source{a.backend().use_state(), a.backend().owner(), logical};
+        auto owner = std::make_shared<int>(42);
+        const vsl::ResourceUse destination{b.backend().use_state(), std::shared_ptr<void>(owner, nullptr), {}};
+        EXPECT_THROW(copy.record(buffer, manager, {}, destination), std::logic_error);
+
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        const vsl::BufferAccessor unowned(vsl::impl::BufferRef(*a.backend(), {}));
+        EXPECT_THROW(vsl::command::CopyBuffer(&unowned, &b, 4).record(buffer, manager, source, destination), std::invalid_argument);
+        auto invalid = manager;
+        invalid.data_.reset();
+        EXPECT_THROW(copy.record(buffer, invalid, source, destination), std::invalid_argument);
+        EXPECT_FALSE(logical->busy());
+        EXPECT_FALSE(source.state->busy());
+        EXPECT_FALSE(destination.state->busy());
+        const auto work = buffer.data_->recording_submission;
+        EXPECT_TRUE(work->completion_resources.empty());
+        copy.record(buffer, manager, source, destination);
+        // nullptr を指す alias も所有者を持つ。送信元の同じ所有者は一度だけ登録する。
+        EXPECT_EQ(work->completion_resources.size(), 3u);
+        EXPECT_EQ(owner.use_count(), 3);
+        EXPECT_TRUE(logical->busy());
+        EXPECT_TRUE(source.state->busy());
+        EXPECT_TRUE(destination.state->busy());
+        phase.cancel();
+        EXPECT_EQ(owner.use_count(), 2);
+        EXPECT_FALSE(logical->busy());
+        EXPECT_FALSE(source.state->busy());
+        EXPECT_FALSE(destination.state->busy());
+    }
+
     TEST_F(CopyBufferVulkanIntegrationTest, FailedRegistrationReleasesItsReferences) {
         auto manager = make_manager();
         Native a(device, 4), b(device, 4);

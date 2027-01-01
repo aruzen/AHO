@@ -13,31 +13,27 @@ namespace VSL_NAMESPACE::command {
     }
 
     void CopyBuffer::validate() const {
-        if (!_source || !_destination || !_source->buffer || !_destination->buffer ||
+        if (!_source || !_destination || !_source.owner() || !_destination.owner() || !_source->buffer || !_destination->buffer ||
             _source.owner()->device != _destination.owner()->device)
             throw std::invalid_argument("Buffer copy requires buffers on the same device");
         operation::validate_buffer_copy(*_source, *_destination, _bytes, _source_offset, _destination_offset, _host_read);
     }
 
     void CopyBuffer::invoke(CommandPool, CommandBuffer buffer, CommandManager manager) {
+        record(buffer, manager, {}, {});
+    }
+
+    void CopyBuffer::record(CommandBuffer& buffer, const CommandManager& manager, const ResourceUse& source_use, const ResourceUse& destination_use) const {
         validate();
         const auto& device = _source.owner()->device;
-        if (!buffer.data_ || !buffer.data_->command_pool || !manager.data_ ||
+        if (!buffer.data_ || !buffer.data_->command_pool || !buffer.data_->command_pool.owner() || !manager.data_ ||
             buffer.data_->command_pool.owner()->device != device || manager.get_device().data_ != device)
             throw std::invalid_argument("Buffer copy command device mismatch");
-        // 両Bufferの所有単位を予約し、記録中の検証をnative記録より前に行う。GPUの使用が終わった時点で回収する。
-        // 同じarenaのBuffer同士はcontrol blockが同じなので、保持は1つになる。
-        impl::CompletionRetention retention(buffer, 2);
-        retention.add(_source.owner());
-        retention.add(_destination.owner());
-        // 両Bufferの物理世代へ、この記録の使用を登録する。完了か取消で状態から外れる。
-        if (const auto completion = buffer.completion(); completion && completion.status() == Completion::Status::PENDING) {
-            _source->use.mark_used(completion);
-            _destination->use.mark_used(completion);
-        }
-
         auto command = buffer.data_->command_buffers.at(buffer.get_current_buffer_idx());
+        // 全範囲と Device を検査してから、物理世代と上位の論理状態を一緒に登録する。
+        const impl::BufferUse from{{&_source, 1}, source_use};
+        const impl::BufferUse to{{&_destination, 1}, destination_use};
+        impl::record_buffer_uses(buffer, {from, to});
         operation::record_buffer_copy(command, *_source, *_destination, _bytes, _source_offset, _destination_offset, _host_read);
-        retention.commit();
     }
 } // namespace VSL_NAMESPACE::command

@@ -41,6 +41,7 @@ namespace {
             ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
             ASSERT_TRUE(phase.completion().wait());
             EXPECT_TRUE(weak_source.expired());
+            EXPECT_TRUE(weak_image.expired());
             EXPECT_FALSE(destination.backend().use_state()->busy());
         }
 
@@ -81,8 +82,8 @@ namespace {
         EXPECT_THROW(old_destination.copy(0u), std::logic_error);
         EXPECT_TRUE(source.copy(0u));
         EXPECT_TRUE(destination.copy(0u));
-        EXPECT_EQ(work->completion_resources.size(), before + 2);
-        EXPECT_EQ(work->resources.size(), legacy + 1);
+        EXPECT_EQ(work->completion_resources.size(), before + 3);
+        EXPECT_EQ(work->resources.size(), legacy);
         phase.cancel();
         EXPECT_TRUE(old_source.copy(0u));
         EXPECT_TRUE(old_destination.copy(0u));

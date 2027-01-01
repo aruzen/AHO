@@ -3,6 +3,7 @@
 //
 
 #include <VSL/vulkan/_pimpls.hpp>
+#include "../submission.hpp"
 
 #include <VSL/vulkan/commands/bind_graphic_resource.hpp>
 
@@ -26,7 +27,7 @@ void VSL_NAMESPACE::command::BindGraphicResource::invoke(CommandPool pool, Comma
         return;
     if (pipeline) {
         track(buffer);
-        buffer.retain(pipeline->data_.owner());
+        impl::retain_until_completion(buffer, pipeline->data_.owner());
         buffer.data_->command_buffers[buffer.get_current_buffer_idx()]
             .bindDescriptorSets((vk::PipelineBindPoint)destination,
                                 pipeline.value().data_->layout->pipeline_layout,

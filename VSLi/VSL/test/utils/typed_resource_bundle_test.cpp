@@ -296,15 +296,15 @@ namespace {
         EXPECT_TRUE(destination.copy(0u));
         phase << vsl::command::ImageReadback(&destination, image, vsl::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
         EXPECT_THROW(destination.copy(0u), std::logic_error);
-        EXPECT_EQ(work->resources.size(), legacy + 1);
-        EXPECT_TRUE(work->completion_resources.empty());
+        EXPECT_EQ(work->resources.size(), legacy);
+        EXPECT_EQ(work->completion_resources.size(), 1u);
         EXPECT_EQ(owner.use_count(), owners + 1);
         ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
         ASSERT_TRUE(phase.completion().wait());
         EXPECT_EQ(*static_cast<const std::uint32_t*>(destination.data().data), 19u);
         EXPECT_TRUE(source.copy(0u));
         EXPECT_TRUE(destination.copy(0u));
-        EXPECT_EQ(owner.use_count(), owners + 1);
+        EXPECT_EQ(owner.use_count(), owners);
     }
 
     TEST_F(TypedBundleVulkanIntegrationTest, StaticRecordingRetainsEachBlockOnceAndMarksOnlyBoundSlots) {

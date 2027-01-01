@@ -36,6 +36,27 @@ namespace {
         EXPECT_FALSE(begin.clear_color.has_value());
         EXPECT_EQ(render([](auto&) {}), (std::array<std::uint8_t, 4>{0, 0, 0, 0}));
     }
+
+    TEST_F(RenderPassBeginVulkanIntegrationTest, RecordingReleasesFramebufferAndRepeatedPipelineBindsOnCancel) {
+        auto manager = make_manager();
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        const auto work = manager.get_buffer().data_->recording_submission;
+        const auto legacy = work->resources.size();
+        const auto before = work->completion_resources.size();
+        std::weak_ptr<vsl::impl::ResourceHeader> target = framebuffer->data_.owner();
+        std::weak_ptr<vsl::impl::ResourceHeader> graphics = pipeline->data_.owner();
+        phase << vsl::command::RenderPassBegin(*framebuffer, {}) << *pipeline
+              << vsl::command::BindPipeline(*pipeline) << vsl::command::RenderPassEnd{};
+        framebuffer.reset();
+        pipeline.reset();
+        EXPECT_FALSE(target.expired());
+        EXPECT_FALSE(graphics.expired());
+        EXPECT_EQ(work->resources.size(), legacy);
+        EXPECT_EQ(work->completion_resources.size(), before + 2);
+        phase.cancel();
+        EXPECT_TRUE(target.expired());
+        EXPECT_TRUE(graphics.expired());
+    }
 } // namespace
 
 namespace {

@@ -1,4 +1,5 @@
 #include <VSL/lifetime/direct.hpp>
+#include <VSL/lifetime/wsi_retirement.hpp>
 #include <VSL/operation/sync_ops.hpp>
 #include <VSL/define.hpp>
 
@@ -159,7 +160,9 @@ void VSL_NAMESPACE::CommandManager::wait_idle() {
             works.add(work);
     }
     // ringの全Workの結果を保存してから預けたWorkを回収する。ringのWorkの保持は、worksの破棄で解放する。
+    auto pending = VSL_NAMESPACE::lifetime::take_wsi(*device);
     const auto settle = [&](vk::Result idle) noexcept {
+        VSL_NAMESPACE::lifetime::settle_wsi(std::move(pending), idle);
         works.settle_device_idle(idle);
         VSL_NAMESPACE::impl::collect_unresolved(*device, idle);
     };
@@ -167,6 +170,9 @@ void VSL_NAMESPACE::CommandManager::wait_idle() {
         device->device.waitIdle();
     } catch (const vk::DeviceLostError&) {
         settle(vk::Result::eErrorDeviceLost);
+        throw;
+    } catch (...) {
+        VSL_NAMESPACE::lifetime::settle_wsi(std::move(pending), vk::Result::eErrorUnknown);
         throw;
     }
     // device全体の完了で、ringの送信と、ringの破棄時に確認できなかった送信を確定する。

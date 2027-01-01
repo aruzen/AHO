@@ -101,6 +101,8 @@ namespace VSL_NAMESPACE {
 
     private:
         bool _presented = false;
+        // 公開 accessor が差し替わっても取得した世代へ返す。
+        impl::SwapchainRef _acquired;
         // graphics の完了を先に観測しても、present まで signal の破棄を防ぐ。
         impl::SemaphoreUse _present_signal;
 

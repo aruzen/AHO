@@ -1,4 +1,5 @@
 #include "submission.hpp"
+#include <VSL/lifetime/wsi_retirement.hpp>
 #include <VSL/operation/submission_ops.hpp>
 #include <VSL/operation/sync_ops.hpp>
 #include <VSL/vulkan/phase.hpp>
@@ -219,8 +220,12 @@ namespace VSL_NAMESPACE {
         if (signal && signal->semaphores.size() < count)
             throw std::invalid_argument("Present semaphores must cover swapchain images");
         const auto queue = manager.data_->present_queue;
-        if ((signal && signal->presentation_queue && signal->presentation_queue != queue) ||
-            (swapchain.data_->presentation_queue && swapchain.data_->presentation_queue != queue))
+        const auto& parent = manager.data_->device;
+        auto& chain_use = lifetime::prepare_wsi(swapchain.data_->wsi, parent);
+        if (signal)
+            lifetime::prepare_wsi(signal->wsi, parent);
+        if ((signal && signal->wsi->queue && signal->wsi->queue != queue) ||
+            (chain_use.queue && chain_use.queue != queue))
             throw std::logic_error("Presentation queue changed while still in use");
         auto device = manager.data_->device->device;
         if (!signal && swapchain.data_->presentation_semaphores.empty()) {
@@ -230,7 +235,12 @@ namespace VSL_NAMESPACE {
                 semaphores.push_back(device.createSemaphoreUnique({}));
             swapchain.data_->presentation_semaphores = std::move(semaphores);
         }
-        auto acquired = wait ? operation::prepare_acquire_fence(*wait, device, frame_slot) : device.createFenceUnique({});
+        auto& acquire_use = wait ? lifetime::prepare_wsi(wait->wsi, parent) : chain_use;
+        const auto slot = wait ? frame_slot : 0;
+        if (acquire_use.acquire_fences.empty())
+            acquire_use.acquire_fences.resize(wait ? wait->semaphores.size() : 1);
+        auto& fence = acquire_use.acquire_fences.at(slot);
+        auto acquired = operation::prepare_acquire_fence(device, fence);
         const auto available = wait ? wait->semaphores.at(frame_slot) : vk::Semaphore{};
         auto result = device.acquireNextImageKHR(swapchain.data_->swap_chain, UINT64_MAX, available, *acquired, &image_index);
         if (result == vk::Result::eErrorOutOfDateKHR) {
@@ -241,17 +251,17 @@ namespace VSL_NAMESPACE {
         if (result != vk::Result::eSuccess && result != vk::Result::eSuboptimalKHR)
             throw std::runtime_error("Swapchain acquire failed: " + vk::to_string(result));
         recreate = result == vk::Result::eSuboptimalKHR;
-        if (wait)
-            wait->acquire_fences[frame_slot] = std::move(acquired);
-        else if (device.waitForFences(*acquired, true, UINT64_MAX) != vk::Result::eSuccess)
+        _acquired = swapchain.data_;
+        fence = std::move(acquired);
+        if (!wait && operation::wait_fence(device, *fence, UINT64_MAX) != vk::Result::eSuccess)
             throw std::runtime_error("Swapchain acquire wait failed");
         if (signal)
             _present_signal.reserve(signal);
         signal_index = image_index;
         begin();
         buffers->acquired_image_index = image_index;
-        buffers->acquired_swapchain = swapchain.data_;
-        completion_.retain(swapchain.data_.owner());
+        buffers->acquired_swapchain = _acquired;
+        impl::retain_until_completion(manager.get_buffer(), _acquired.owner());
     }
     std::uint32_t DefaultPhase::get_current_index() {
         return manager.get_current_buffer_idx();
@@ -272,16 +282,17 @@ namespace VSL_NAMESPACE {
         if (state != State::FINISH_SUBMIT || _presented)
             return SubmitResult::FAILED;
         const auto& signal = _present_signal.ref();
-        const auto finished = signal ? signal->semaphores.at(image_index) : *swapchain.data_->presentation_semaphores.at(image_index);
-        auto chain = swapchain.data_->swap_chain;
+        const auto finished = signal ? signal->semaphores.at(image_index) : *_acquired->presentation_semaphores.at(image_index);
+        auto chain = _acquired->swap_chain;
         vk::PresentInfoKHR info{.waitSemaphoreCount = 1, .pWaitSemaphores = &finished, .swapchainCount = 1, .pSwapchains = &chain, .pImageIndices = &image_index};
         // graphics fence は present の wait を含まない。回収時に queue を確認する。
         const auto queue = manager.data_->present_queue;
-        swapchain.data_->presentation_queue = queue;
+        _acquired->wsi->queue = queue;
         if (signal)
-            signal->presentation_queue = queue;
+            signal->wsi->queue = queue;
         auto result = queue.presentKHR(&info);
         _presented = true;
+        _acquired = {};
         _present_signal.reset();
         if (recreate || result == vk::Result::eSuboptimalKHR || result == vk::Result::eErrorOutOfDateKHR)
             return SubmitResult::WANT_RECREATE_SWAPCHAIN;
@@ -313,10 +324,10 @@ namespace VSL_NAMESPACE {
             begin();
             auto buffers = manager.data_->command_buffer;
             buffers->acquired_image_index = image_index;
-            buffers->acquired_swapchain = swapchain.data_;
-            completion_.retain(swapchain.data_.owner());
+            buffers->acquired_swapchain = _acquired;
+            impl::retain_until_completion(manager.get_buffer(), _acquired.owner());
             vk::ImageMemoryBarrier barrier{
-                .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::ePresentSrcKHR, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = swapchain.data_->swap_chain_images.at(image_index), .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+                .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::ePresentSrcKHR, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = _acquired->swap_chain_images.at(image_index), .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
             buffers->command_buffers.at(frame_slot).pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eBottomOfPipe, {}, {}, {}, barrier);
             DefaultPhase::submit_commands(); // キャンセル時は派生クラスの終了コールバックを呼ばない。
         }

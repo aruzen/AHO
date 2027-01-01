@@ -5,6 +5,7 @@
 #include <VSL/vsl.hpp>
 #include <VSL/lifetime/direct.hpp>
 #include <VSL/operation/sync_ops.hpp>
+#include <VSL/lifetime/wsi_retirement.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -285,7 +286,7 @@ namespace vsl_test {
     }
 
     inline vsl::impl::SwapchainRef metadata_swapchain(const vsl::LogicalDeviceAccessor& device) {
-        auto placed = vsl::lifetime::make_direct<vsl::impl::SwapchainImpl, vsl::operation::SwapchainRecipe>(vsl::impl::ResourceHeader{device.data_});
+        auto placed = vsl::lifetime::make_direct<vsl::impl::SwapchainImpl, vsl::lifetime::SwapchainRecipe>(vsl::impl::ResourceHeader{device.data_});
         return vsl::impl::SwapchainRef(*placed.value, std::move(placed.owner));
     }
 } // namespace vsl_test

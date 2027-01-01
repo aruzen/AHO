@@ -2,6 +2,7 @@
 #include "support/window_fixture.hpp"
 #include "../../src/vulkan/submission.hpp"
 #include <VSL/lifetime/direct.hpp>
+#include <VSL/lifetime/wsi_retirement.hpp>
 #include <VSL/operation/sync_ops.hpp>
 #include <VSL/vulkan/commands/image_readback.hpp>
 #include <array>
@@ -652,6 +653,99 @@ namespace {
         (void)different_index;
         device.data_->device.waitIdle();
     }
+    TEST_F(PhaseCompletionVulkanIntegrationTest, DeferredAcquireNeedsItsOwnFenceAfterDeviceIdle) {
+        auto manager = make_manager();
+        const auto native = device.data_->device;
+        vsl::SynchroManager sync(device);
+        auto available = sync.create_semaphore("available");
+        auto& use = vsl::lifetime::prepare_wsi(available.data_->wsi, device.data_);
+        use.acquire_fences.push_back(native.createFenceUnique({}));
+        const auto fence = *use.acquire_fences.front();
+        const std::weak_ptr pending = available.data_->wsi;
+        // 自動破棄で使用終了を確認できなかった直後から、実際の未 signal fence で再試行する。
+        vsl::lifetime::defer_wsi(*available.data_);
+        EXPECT_FALSE(available.data_->wsi);
+        EXPECT_EQ(available.size(), 0u);
+        manager.wait_idle();
+        ASSERT_FALSE(pending.expired());
+        native.getQueue(queue_family, 0).submit(vk::SubmitInfo{}, fence);
+        manager.wait_idle();
+        EXPECT_TRUE(pending.expired());
+        EXPECT_FALSE(device.data_->unresolved_wsi);
+    }
+
+    TEST_F(PhaseCompletionVulkanIntegrationTest, FailedIdleKeepsSurfaceAndExcludesLaterRetirementsFromRetry) {
+        auto manager = make_manager();
+        auto chain = vsl_test::metadata_swapchain(device);
+        chain->surface = std::make_shared<vsl::impl::SurfaceImpl>();
+        chain->presentation_semaphores.push_back(device.data_->device.createSemaphoreUnique({}));
+        const std::weak_ptr old_surface = chain->surface;
+        vsl::lifetime::prepare_wsi(chain->wsi, device.data_);
+        vsl::lifetime::defer_wsi(*chain);
+        chain = {};
+        auto first = vsl::lifetime::take_wsi(*device.data_);
+        vsl::lifetime::settle_wsi(std::move(first), vk::Result::eErrorOutOfHostMemory);
+        EXPECT_FALSE(old_surface.expired());
+
+        auto retry = vsl::lifetime::take_wsi(*device.data_);
+        auto next = vsl_test::metadata_swapchain(device);
+        vsl::lifetime::prepare_wsi(next->wsi, device.data_);
+        const std::weak_ptr later = next->wsi;
+        vsl::lifetime::defer_wsi(*next);
+        vsl::lifetime::settle_wsi(std::move(retry), vk::Result::eSuccess);
+        EXPECT_TRUE(old_surface.expired());
+        EXPECT_FALSE(later.expired());
+        manager.wait_idle();
+        EXPECT_TRUE(later.expired());
+    }
+
+    TEST_F(PresentPhaseWindowIntegrationTest, DeferredSwapchainKeepsItsSurfaceAfterTheFacadeIsGone) {
+        make_surface();
+        ASSERT_FALSE(HasFatalFailure());
+        if (!physical.data_->device.getSurfaceSupportKHR(queue_family, surface->data_->surface))
+            GTEST_SKIP() << "Graphics queue cannot present";
+        auto manager = make_manager();
+        const std::weak_ptr parent = surface->data_;
+        {
+            vsl::Swapchain chain(device, surface, std::nullopt, 64, 48);
+            {
+                vsl::DefaultPhase phase(manager, chain);
+                phase.cancel();
+                ASSERT_TRUE(phase.completion().wait());
+            }
+            ASSERT_TRUE(window->remove_plugin(surface));
+            surface.reset();
+            chain.images.clear();
+            ASSERT_TRUE(chain.data_->wsi);
+            vsl::lifetime::defer_wsi(*chain.data_);
+            EXPECT_FALSE(chain.data_->swap_chain);
+        }
+        EXPECT_FALSE(parent.expired());
+        manager.wait_idle();
+        EXPECT_TRUE(parent.expired());
+    }
+
+    TEST_F(PresentPhaseWindowIntegrationTest, PresentUsesAcquiredGenerationEvenAfterAccessorReplacement) {
+        make_surface();
+        ASSERT_FALSE(HasFatalFailure());
+        if (!physical.data_->device.getSurfaceSupportKHR(queue_family, surface->data_->surface))
+            GTEST_SKIP() << "Graphics queue cannot present";
+        auto manager = make_manager();
+        vsl::DefaultPhase phase(manager, vsl::Swapchain(device, surface, std::nullopt, 64, 48));
+        const std::weak_ptr generation = phase.swapchain.data_.owner();
+        {
+            vsl::RenderPass pass(phase.swapchain);
+            vsl::FrameBuffer target(phase.swapchain, pass);
+            phase << vsl::command::RenderPassBegin(pass, target) << vsl::command::RenderPassEnd{};
+        }
+        phase.swapchain = {};
+        ASSERT_EQ(phase.submit_commands(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        ASSERT_TRUE(phase.completion().wait());
+        EXPECT_FALSE(generation.expired());
+        EXPECT_EQ(phase.present(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        EXPECT_TRUE(generation.expired());
+    }
+
     TEST_F(PresentPhaseWindowIntegrationTest, CancelledAcquiredFrameCanBeFollowedByAnotherFrame) {
         make_surface();
         ASSERT_FALSE(HasFatalFailure());
@@ -665,6 +759,7 @@ namespace {
             VSL_NAMESPACE::DefaultPhase phase(manager, chain);
             auto discarded = phase.completion();
             phase << VSL_NAMESPACE::command::RenderPassBegin(pass, target); // 終了コマンドを省略し、記録途中のキャンセルを確かめる。
+            phase.swapchain = {};
             phase.cancel();
             EXPECT_EQ(discarded.status(), VSL_NAMESPACE::Completion::Status::CANCELLED);
             EXPECT_TRUE(phase.completion().wait());
@@ -704,9 +799,10 @@ namespace {
         EXPECT_THROW(finished.destroy(), std::logic_error);
         ASSERT_TRUE(sync.get_semaphore("finished"));
         ASSERT_EQ(phase.present(), VSL_NAMESPACE::ComputePhase::SubmitResult::SUCCESS);
-        EXPECT_TRUE(finished.data_->presentation_queue);
+        ASSERT_TRUE(finished.data_->wsi);
+        EXPECT_TRUE(finished.data_->wsi->queue);
         EXPECT_NO_THROW(finished.destroy());
-        EXPECT_FALSE(finished.data_->presentation_queue);
+        EXPECT_FALSE(finished.data_->wsi);
         EXPECT_EQ(finished.size(), 0u);
     }
 

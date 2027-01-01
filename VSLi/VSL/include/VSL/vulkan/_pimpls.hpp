@@ -94,6 +94,7 @@ namespace VSL_NAMESPACE::impl {
         void erase(const Owner& source, const void* key) noexcept;
     };
 
+    struct WsiUse;
     struct LogicalDeviceImpl {
         std::shared_ptr<PhysicalDeviceImpl> parent_device;
 
@@ -104,6 +105,7 @@ namespace VSL_NAMESPACE::impl {
         // Workの侵入リストで、追加時に確保しない。各WorkがDeviceを保持するため、回収まで破棄されない。
         std::mutex unresolved_mutex;
         std::shared_ptr<SubmissionWork> unresolved_submissions;
+        std::shared_ptr<WsiUse> unresolved_wsi;
         OwnershipGraph descriptor_owners;
 
         ~LogicalDeviceImpl();
@@ -205,7 +207,7 @@ namespace VSL_NAMESPACE::impl {
         vk::Format swap_chain_image_format;
         vk::Extent2D swap_chain_extent;
         std::vector<vk::UniqueSemaphore> presentation_semaphores;
-        vk::Queue presentation_queue;
+        std::shared_ptr<WsiUse> wsi;
     };
 
     struct CreateInfo {
@@ -300,8 +302,7 @@ namespace VSL_NAMESPACE::impl {
         std::vector<vk::Semaphore> semaphores;
         // 一括破棄なので、全 slot・全送信の予約が外れるまで破棄を拒否する。
         size_t reservations = 0;
-        std::vector<vk::UniqueFence> acquire_fences;
-        vk::Queue presentation_queue;
+        std::shared_ptr<WsiUse> wsi;
     };
 
     // fenceの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。

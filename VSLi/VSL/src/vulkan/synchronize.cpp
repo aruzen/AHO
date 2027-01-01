@@ -28,12 +28,16 @@ namespace VSL_NAMESPACE {
     void SemaphoreHolder::destroy() {
         if (!data_)
             return;
-        auto data = data_; // マップから削除しても参照が無効にならないよう、共有ポインタをコピーする。
+        const auto data = data_;
+        if (!data.owner() || !data.owner()->device)
+            throw std::invalid_argument("Semaphore requires a device owner");
+        if (data->reservations)
+            throw std::logic_error("Semaphore is still in use by a phase");
+        if (!operation::wait_semaphore_users(*data, data.owner()->device->device))
+            throw std::runtime_error("Semaphore presentation or acquisition completion is unknown");
         if (auto manager = data->manager.lock())
             erase_handle(manager->semaphores, data);
-        for (auto handle : data->semaphores)
-            data.owner()->device->device.destroySemaphore(handle);
-        data->semaphores.clear();
+        operation::SemaphoreRecipe::Finalize(*data, *data.owner()->device);
     }
     // 各操作は入口でfenceと追跡中の送信の所有を確保する。観測で確定した保持は操作の後で解放するため、
     // deleterがこのholderを別のfenceへ代入しても、入口のfenceを操作する。
@@ -105,12 +109,9 @@ namespace VSL_NAMESPACE {
     SemaphoreHolder SynchroManager::create_semaphore(std::string name, std::size_t amount) {
         if (!amount)
             throw std::invalid_argument("Semaphore count must be positive");
-        // 親Deviceを持つheaderと実体1つを1回の確保で作る。native semaphoreはこの後で作る。
-        auto placed = lifetime::make_direct<impl::SemaphoreImpl, operation::SemaphoreRecipe>(impl::ResourceHeader{data_->device});
+        auto placed = lifetime::make_direct<impl::SemaphoreImpl, operation::SemaphoreRecipe>(impl::ResourceHeader{data_->device}, amount);
         impl::SemaphoreRef data(*placed.value, std::move(placed.owner));
         data->manager = data_;
-        for (std::size_t i = 0; i < amount; ++i)
-            data->semaphores.push_back(data_->device->device.createSemaphore({}));
         data_->semaphores[std::move(name)] = data;
         return {data};
     }

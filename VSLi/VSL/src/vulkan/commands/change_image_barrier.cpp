@@ -148,6 +148,6 @@ void VSL_NAMESPACE::command::ChangeImageBarrier::invoke(VSL_NAMESPACE::CommandPo
         throw std::invalid_argument("unsupported layout transition!");
     }
 
-    impl::retain_image(buffer, image.data_);
+    impl::retain_until_completion(buffer, image.data_.owner());
     buffer.data_->command_buffers.at(buffer.get_current_buffer_idx()).pipelineBarrier(source_stage, destination_stage, {}, nullptr, nullptr, barrier);
 }

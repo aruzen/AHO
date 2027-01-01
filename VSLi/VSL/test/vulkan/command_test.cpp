@@ -300,6 +300,37 @@ namespace {
         EXPECT_TRUE(weak.expired());
         EXPECT_TRUE(cancelled.data_->work.expired());
     }
+    TEST_F(CommandResourceVulkanIntegrationTest, ExplicitRetentionWinsInEitherOrderForAliasedOwners) {
+        for (const bool explicit_first : {false, true}) {
+            SCOPED_TRACE(explicit_first);
+            auto manager = make_manager().independent(1);
+            std::weak_ptr<vsl::impl::ResourceHeader> weak;
+            {
+                auto phase = manager.start_phase<vsl::ComputePhase>();
+                auto buffer = manager.get_buffer();
+                const auto work = buffer.data_->recording_submission;
+                {
+                    vsl::StagingBuffer<vsl::MemoryType::VERTEX_BUFFER> vertex(device, 32);
+                    weak = vertex.backend().owner();
+                    const std::shared_ptr<void> alias(vertex.backend().owner(), vertex.backend().get());
+                    if (explicit_first)
+                        buffer.retain(alias);
+                    phase << vsl::command::BindVertexBuffer(vertex);
+                    if (!explicit_first)
+                        phase.completion().retain(alias);
+                    EXPECT_EQ(work->resources.size(), 1u);
+                    EXPECT_TRUE(work->completion_resources.empty());
+                }
+                ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+                ASSERT_TRUE(phase.completion().wait());
+            }
+            EXPECT_FALSE(weak.expired());
+            auto next = manager.start_phase<vsl::ComputePhase>();
+            ASSERT_EQ(next.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+            EXPECT_TRUE(weak.expired());
+        }
+    }
+
     TEST_F(CommandResourceVulkanIntegrationTest, CustomCommandsCanRetainOwnersUntilFrameSlotReuse) {
         auto manager = make_manager();
         std::weak_ptr<int> weak;

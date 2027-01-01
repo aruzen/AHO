@@ -122,6 +122,7 @@ namespace {
         const auto* output_impl = output->backend().get();
         std::weak_ptr<vsl::impl::GraphicResourceImpl> weak_resource = resource.data_;
         std::weak_ptr<vsl::impl::ResourceHeader> weak_pipeline = pipeline->data_.owner();
+        std::weak_ptr<vsl::impl::ResourceHeader> weak_layout = layout->data_.owner();
         {
             auto phase = manager.start_phase<vsl::ComputePhase>();
             completion = phase.completion();
@@ -141,6 +142,7 @@ namespace {
             output.reset();
             EXPECT_FALSE(weak_resource.expired());
             EXPECT_FALSE(weak_pipeline.expired());
+            EXPECT_FALSE(weak_layout.expired());
             auto buffer = manager.get_buffer();
             vk::MemoryBarrier barrier{.srcAccessMask = vk::AccessFlagBits::eShaderWrite,
                                       .dstAccessMask = vk::AccessFlagBits::eHostRead};
@@ -151,6 +153,8 @@ namespace {
         auto output_owner = weak_output.lock();
         ASSERT_TRUE(completion.wait());
         EXPECT_TRUE(weak_resource.expired());
+        EXPECT_TRUE(weak_pipeline.expired());
+        EXPECT_TRUE(weak_layout.expired());
         ASSERT_TRUE(output_owner);
         // 完了後の読み取りは CPU 側で確保した所有で行う。
         ASSERT_TRUE(vsl::contain(output_impl->properties, vsl::MemoryProperty::HOST_COHERENT));

@@ -136,6 +136,7 @@ namespace {
             EXPECT_FALSE(weak.expired());
             phase.submit();
             ASSERT_TRUE(phase.completion().wait());
+            EXPECT_TRUE(weak.expired());
         }
         {
             auto phase = manager.start_phase<vsl::ComputePhase>();

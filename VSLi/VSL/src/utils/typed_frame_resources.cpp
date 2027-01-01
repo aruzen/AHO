@@ -11,9 +11,7 @@ namespace VSL_NAMESPACE::typed::detail {
     }
 
     void FrameResourceDomain::retain_until_completion(const std::shared_ptr<void>& frame) const {
-        impl::CompletionRetention retention(buffer, 1);
-        retention.add(frame);
-        retention.commit();
+        impl::retain_until_completion(buffer, frame);
     }
 
     FrameResourceAccess FrameResourceDomain::access(const ComputePhase& phase) const {

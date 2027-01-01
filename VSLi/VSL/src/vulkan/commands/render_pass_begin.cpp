@@ -1,5 +1,6 @@
 #include <VSL/vulkan/commands/render_pass_begin.hpp>
 #include <VSL/vulkan/_pimpls.hpp>
+#include "../submission.hpp"
 #include "../image_format.hpp"
 #include <stdexcept>
 #include <type_traits>
@@ -120,7 +121,6 @@ namespace VSL_NAMESPACE::command {
     }
     void RenderPassBegin::invoke(CommandPool, CommandBuffer buffer, CommandManager) {
         const auto index = target_index.value_or(buffer.data_->acquired_image_index.value_or(buffer.get_current_buffer_idx()));
-        buffer.retain(frame_buffer.data_.owner());
         std::vector<vk::ClearValue> values;
         for (const auto& clear : clear_values)
             values.push_back(convert(clear));
@@ -130,6 +130,7 @@ namespace VSL_NAMESPACE::command {
             .renderArea = {.offset = {area.x, area.y}, .extent = {area.width, area.height}},
             .clearValueCount = static_cast<std::uint32_t>(values.size()),
             .pClearValues = values.data()};
+        impl::retain_until_completion(buffer, frame_buffer.data_.owner());
         buffer.data_->command_buffers[buffer.get_current_buffer_idx()].beginRenderPass(info,
                                                                                        vk::SubpassContents::eInline);
     }

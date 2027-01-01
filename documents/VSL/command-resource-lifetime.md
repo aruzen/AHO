@@ -18,9 +18,17 @@ vsl::Completion completion;
 completion.wait();
 ```
 
-所有者は送信のWorkが保持します。WorkはPhase・記録中のcontext・command ringの送信済みslotが所有し、それらがなくなった時点で回収されます。Completionは結果だけを保持し、Workや所有者を延命しません。`Completion::retain()`と`CommandBuffer::retain()`の保持はWorkの破棄まで残り、wait()/ready()だけでは解きません。slot再利用時は前のGPU送信を待ってから置き換えるため、継続描画でも保持が増え続けることはありません。キャンセルした記録の所有者は、Phaseの破棄で回収されます。
+Phase、記録中の context、command ring の送信済み slot が Work を所有します。Completion は結果だけを保持します。コマンドやラッパーが別に保持している資源は、その所有者を解放するまで生存します。
 
-`CopyBuffer` の転送元と転送先、頂点・index の bind は使用完了で回収する内部の保持を使います。status()/wait()・外部Fenceのwait/reset・`CommandManager::wait_idle()`・slot再利用・command ringの破棄でGPUの使用終了を確定した時点、またはキャンセルで記録を無効化した時点で解放します。同じcontrol blockを指す別のaliasは一度だけ保持します。device lostは使用終了として扱いますが、結果はCOMPLETEにせずCANCELLEDにします。投入の成否やfenceの観測が不明な場合は、確認できるまで保持を続け、そのslotのcommand bufferとfenceを再利用しません。
+| 登録の入口 | Work が保持を外す時点 |
+| --- | --- |
+| 標準コマンドの Buffer、Image、Pipeline、PipelineLayout、descriptor set、Framebuffer、Typed の push と bundle、AHO の BufferUpload | GPU の使用終了を観測したとき、または未送信の記録を取り消したとき |
+| 明示的な `Completion::retain()`、`CommandBuffer::retain()`、既定の単独 `TypedFrameResources` | Work の破棄時。送信後は slot 再利用まで残る場合があります |
+| `DefaultPhase` が取得した Swapchain | Work の破棄時。表示側の回収条件は [Phase の寿命管理](phase-lifecycle.md#semaphore-の使用予約) を参照してください |
+
+標準コマンドが同じ control block を繰り返し使う場合、alias の指す実体が違っても一度だけ保持します。明示的な `retain()` も併用すると、登録順にかかわらず長い方の Work 寿命を優先します。完了後も CPU で読みたい結果には、呼び出し側で所有する Buffer または読み取り用の holder を残してください。
+
+`status()` / `wait()`、外部 Fence の wait/reset、`CommandManager::wait_idle()`、slot 再利用、command ring の破棄で GPU の使用終了を確認します。device lost は使用終了として扱い、結果は CANCELLED にします。投入の成否や fence の観測が不明な場合は確認できるまで保持を続け、その slot の command buffer と fence を再利用しません。
 
 `CommandManager::wait_idle()`は、呼び出したmanagerのcommand ringにある送信済みWorkを待機前に控え、全Workの結果を保存してから使用完了の保持を解放します。device lostでは例外を送出しつつ同様に回収し、結果はCANCELLEDにします。その他の待機エラーや、投入の成否を確認できないWorkは保持を続けます。対象は呼び出したmanagerのringと、Deviceへ預けたWorkです。他のmanagerのringや`make_exclusive_buffer()`で作ったringは対象外です。記録中のWorkと、旧互換の`Completion::retain()`・`CommandBuffer::retain()`の保持は、この呼び出しでは解放しません。
 
@@ -82,7 +90,7 @@ set.update(&buffer);
 
 複合コマンドは画像の形式・範囲、Buffer の容量・用途、Device、記録先を検査してから、最初の画像レイアウト遷移の前に使用を登録します。`description()` は使用状態を変更しません。Phase を使わずに直接記録する場合は、呼び出し側が完了まで所有と同期を管理します。取得した mapping の直接操作や GPU 間の同期も引き続き呼び出し側が管理します。
 
-転送用 Buffer の保持は使用終了で解けます。Image は従来どおり Work が破棄されるまで保持します。Image と Buffer が同じ arena にあるときは、Work の保持を一つ残します。その場合も使用状態は物理世代ごとに独立し、使用終了後は arena の回収を待たずに書き込めます。
+転送用 Buffer と Image は、最初の barrier またはコピーを記録する前に保持します。Image と Buffer が同じ arena にある場合も、記録による保持は一つです。使用終了時にその保持を外します。各 Buffer の使用状態は物理世代ごとに独立し、使用終了後は arena の回収を待たずに書き込めます。
 
 旧 `command.buffer->backend()` は、アップロードなら `command.source()`、読み戻しなら `command.destination()` に変更してください。`ImageUpload` と `ImageReadback` では内側の `copy` から取得します。所有参照をコマンドより長く使うときは値でコピーしてください。公開型と関数のシグネチャの変更に伴い再ビルドが必要です。
 

@@ -79,32 +79,44 @@ namespace VSL_NAMESPACE {
         impl::record_buffer_use(buffer, {}, *this);
     }
     void impl::record_buffer_use(const CommandBuffer& buffer, std::span<const BufferRef> sources, const ResourceUse& extra) {
-        const auto additional = extra.observer.lock();
-        const bool tracked = extra.state || extra.owner || additional;
-        if (!tracked && sources.empty())
+        if (sources.empty() && !extra.state && !extra.owner.use_count() && extra.observer.expired())
             return;
-        for (const auto& source : sources)
-            if (!source || !source.owner() || !buffer.data_ || !buffer.data_->command_pool ||
-                source.owner()->device != buffer.data_->command_pool.owner()->device)
-                throw std::invalid_argument("Buffer binding requires a buffer on the command device");
+        record_buffer_uses(buffer, {{sources, extra}});
+    }
+    void impl::record_buffer_uses(const CommandBuffer& buffer, std::initializer_list<BufferUse> uses) {
         const auto completion = buffer.completion();
-        if (!completion && !tracked)
-            return;
-        if (!completion || completion.status() != Completion::Status::PENDING)
-            throw std::logic_error("Tracked resources require a recording phase");
-        CompletionRetention retention(buffer, sources.size() + (extra.owner ? 1 : 0));
-        for (const auto& source : sources) {
-            retention.add(source.owner());
-            // Typed の state や observer が同じ物理世代を指すときは下で一度だけ通知する。
-            auto& physical = source->use;
-            if (&physical != extra.state.get() && &physical != additional.get())
-                physical.mark_used(completion);
+        size_t owners = 0;
+        for (const auto& [sources, extra] : uses) {
+            for (const auto& source : sources)
+                if (!source || !source.owner() || !buffer.data_ || !buffer.data_->command_pool || !buffer.data_->command_pool.owner() ||
+                    source.owner()->device != buffer.data_->command_pool.owner()->device)
+                    throw std::invalid_argument("Buffer binding requires a buffer on the command device");
+            const bool has_owner = extra.owner.use_count() != 0;
+            if (!completion && (extra.state || has_owner || !extra.observer.expired()))
+                throw std::logic_error("Tracked resources require a recording phase");
+            owners += sources.size() + (has_owner ? 1 : 0);
         }
-        retention.add(extra.owner);
-        if (extra.state)
-            extra.state->mark_used(completion);
-        if (additional && additional != extra.state)
-            additional->mark_used(completion);
+        if (!completion)
+            return;
+        if (completion.status() != Completion::Status::PENDING)
+            throw std::logic_error("Tracked resources require a recording phase");
+
+        // コピーの両端を含めて、検査と保持領域の予約を使用登録より先に済ませる。
+        CompletionRetention retention(buffer, owners);
+        for (const auto& [sources, extra] : uses) {
+            const auto additional = extra.observer.lock();
+            for (const auto& source : sources) {
+                retention.add(source.owner());
+                auto& physical = source->use;
+                if (&physical != extra.state.get() && &physical != additional.get())
+                    physical.mark_used(completion);
+            }
+            retention.add(extra.owner);
+            if (extra.state)
+                extra.state->mark_used(completion);
+            if (additional && additional != extra.state)
+                additional->mark_used(completion);
+        }
         retention.commit();
     }
     void impl::prepare_image_transfer(const CommandBuffer& buffer, const CommandManager& manager, const ImageRef& image,
@@ -116,10 +128,10 @@ namespace VSL_NAMESPACE {
             throw std::invalid_argument("Image transfer requires commands on the image device");
 
         // 最初のレイアウト遷移より前に、使用登録と所有者の確保を済ませる。
-        if (const auto& work = buffer.data_->recording_submission)
-            work->resources.reserve(work->resources.size() + 1);
+        CompletionRetention retention(buffer, 1);
+        retention.add(image.owner());
         record_buffer_use(buffer, {&storage, 1}, extra);
-        retain_image(buffer, image);
+        retention.commit();
     }
 
     void impl::DescriptorElement::record(const CommandBuffer& buffer, const Completion& completion) const {
@@ -145,9 +157,7 @@ namespace VSL_NAMESPACE {
             throw std::logic_error("Descriptor resource has been destroyed");
         if (!buffer.data_ || !buffer.data_->command_pool || buffer.data_->command_pool.owner()->device != set->pool->device)
             throw std::invalid_argument("Descriptor set belongs to another device");
-        impl::CompletionRetention owner(buffer, 1);
-        owner.add(set);
-        owner.commit();
+        impl::retain_until_completion(buffer, set);
         _state.mark_used(completion);
         if (_fixed) {
             impl::CompletionRetention retention(buffer, _fixed->blocks.size());

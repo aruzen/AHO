@@ -117,19 +117,6 @@ namespace VSL_NAMESPACE::impl {
         }
     }
 
-    void retain_image(const CommandBuffer& buffer, const ImageRef& image) {
-        const auto& work = buffer.data_->recording_submission;
-        if (!work)
-            return;
-        const auto& owner = image.owner();
-        const auto same = [&](const std::shared_ptr<void>& held) { return !held.owner_before(owner) && !owner.owner_before(held); };
-        if (std::ranges::any_of(work->resources, same))
-            return;
-        buffer.retain(owner);
-        // 同居する Buffer を先に使用していた場合は、長い方の保持だけを残す。
-        std::erase_if(work->completion_resources, same);
-    }
-
     CompletionRetention::CompletionRetention(const CommandBuffer& buffer, std::size_t owners) {
         if (!buffer.data_)
             throw std::invalid_argument("CommandBuffer is empty");
@@ -138,9 +125,11 @@ namespace VSL_NAMESPACE::impl {
             return;
         if (!buffer.data_->recording || _work->use != SubmissionUse::RECORDING || !_work->result ||
             _work->result->status != Completion::Status::PENDING)
-            throw std::logic_error("Buffer retention requires a recording phase");
+            throw std::logic_error("Resource retention requires a recording phase");
         _restore = _work->completion_resources.size();
-        _work->completion_resources.reserve(_restore + owners);
+        // 単体は重複の検査後、追加が必要な場合だけ emplace_back で確保する。
+        if (owners > 1)
+            _work->completion_resources.reserve(_restore + owners);
         _reserved = owners;
     }
 
@@ -350,6 +339,11 @@ namespace VSL_NAMESPACE {
         const auto work = data_ ? data_->work.lock() : nullptr;
         if (!work || data_->status != Status::PENDING || work->use != impl::SubmissionUse::RECORDING)
             throw std::logic_error("Resources must be retained before submission");
+        // 明示した Work 寿命が優先する。追加に失敗しても使用完了までの保持は残す。
         work->resources.push_back(std::move(resource));
+        const auto& owner = work->resources.back();
+        std::erase_if(work->completion_resources, [&](const auto& held) {
+            return !held.owner_before(owner) && !owner.owner_before(held);
+        });
     }
 } // namespace VSL_NAMESPACE

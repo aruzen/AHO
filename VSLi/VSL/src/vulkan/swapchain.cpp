@@ -10,7 +10,7 @@
 #include <VSL/operation/image_ops.hpp>
 #include <VSL/lifetime/resource_placement.hpp>
 #include <VSL/lifetime/direct.hpp>
-#include <VSL/operation/sync_ops.hpp>
+#include <VSL/lifetime/wsi_retirement.hpp>
 #include "swapchain_sharing.hpp"
 
 #undef max
@@ -74,7 +74,7 @@ VSL_NAMESPACE::Swapchain::Swapchain(VSL_NAMESPACE::LogicalDeviceAccessor device,
     if (!device.data_ || !device.data_->device)
         throw std::invalid_argument("Swapchain requires a device");
     // 親Deviceを持つheaderと実体1つを1回の確保で作る。native swapchainはこの後で作る。
-    auto placed = lifetime::make_direct<impl::SwapchainImpl, operation::SwapchainRecipe>(impl::ResourceHeader{device.data_});
+    auto placed = lifetime::make_direct<impl::SwapchainImpl, lifetime::SwapchainRecipe>(impl::ResourceHeader{device.data_});
     data_ = impl::SwapchainRef(*placed.value, std::move(placed.owner));
     data_->surface = surface->data_;
 

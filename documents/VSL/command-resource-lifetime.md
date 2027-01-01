@@ -24,7 +24,7 @@ Phase、記録中の context、command ring の送信済み slot が Work を所
 | --- | --- |
 | 標準コマンドの Buffer、Image、Pipeline、PipelineLayout、descriptor set、Framebuffer、Typed の push と bundle、AHO の BufferUpload | GPU の使用終了を観測したとき、または未送信の記録を取り消したとき |
 | 明示的な `Completion::retain()`、`CommandBuffer::retain()`、既定の単独 `TypedFrameResources` | Work の破棄時。送信後は slot 再利用まで残る場合があります |
-| `DefaultPhase` が取得した Swapchain | Work の破棄時。表示側の回収条件は [Phase の寿命管理](phase-lifecycle.md#semaphore-の使用予約) を参照してください |
+| `DefaultPhase` が取得した Swapchain | graphics の使用終了または記録の取消時。Phase が別途、取得した世代を present まで保持します。[表示側の回収条件](phase-lifecycle.md#swapchain-の世代と回収) も参照してください |
 
 標準コマンドが同じ control block を繰り返し使う場合、alias の指す実体が違っても一度だけ保持します。明示的な `retain()` も併用すると、登録順にかかわらず長い方の Work 寿命を優先します。完了後も CPU で読みたい結果には、呼び出し側で所有する Buffer または読み取り用の holder を残してください。
 

@@ -54,7 +54,15 @@ phase.present();
 
 `DefaultPhase` は取得用 Semaphore があるときも slot ごとに取得用 Fence を持つ。成功した acquire の Fence を次回の同じ slot の取得前または破棄前に待つ。これにより取得後に graphics を送信できなくても、取得側の signal が終わる前に Semaphore を破棄しない。通常の取消で画像を返すときも、再記録に引き継ぐまで予約を維持する。
 
-表示用 Semaphore と Swapchain は回収時に最後の present queue を待つ。queue の待機が失敗した場合は device 全体の待機を試す。これは [Vulkan の WSI 仕様](https://docs.vulkan.org/spec/latest/chapters/VK_KHR_surface/wsi.html#vkQueuePresentKHR) に従って queue 上の使用を確認する処理で、画面に表示された時刻は判定しない。明示破棄で使用終了を確認できなければ登録を残して `std::runtime_error` を送出する。最後の所有者の自動破棄でも取得・表示側の安全を確認できない場合は、使用中かもしれない native 資源の解放を避けるため `std::terminate()` する。
+### Swapchain の世代と回収
+
+`DefaultPhase` は取得した世代を present まで保持する。公開の `swapchain` を差し替えても、送信、取消時の再記録、表示には取得した世代を使う。Work の保持は graphics の使用終了か記録の取消で外す。公開の accessor や画像の所有者が残っている間は、その参照も世代を保持する。
+
+表示用 Semaphore と Swapchain は回収時に最後の present queue を待つ。queue の待機が失敗した場合は device 全体の待機を試す。これは [Vulkan の WSI 仕様](https://docs.vulkan.org/spec/latest/chapters/VK_KHR_surface/wsi.html#vkQueuePresentKHR) に従って queue 上の使用を確認する処理で、画面に表示された時刻は判定しない。明示破棄で使用終了を確認できなければ登録を残して `std::runtime_error` を送出する。
+
+自動破棄で取得・表示の終了が不明なら、使用中の可能性がある native 資源を Device に預ける。初めて WSI に使う各実体で管理領域を一つ確保し、延期時の追加確保を避ける。Swapchain は Surface と内部の表示用 Semaphore も一緒に移す。取得用 Semaphore がない場合は Swapchain 側で取得用 Fence を保持する。
+
+同じ Device の `CommandManager::wait_idle()` は呼び出し前に預けた分を再確認する。待機成功後も取得用 Fence が未通知なら次回へ持ち越す。device lost では回収し、それ以外の待機エラーでは保持を続ける。再確認が行われない場合、未回収資源と Device は互いを保持したまま残る。Surface に対応する OS の Window は引き続き呼び出し側が生存させる。
 
 ## 検証と既存PRとの分担
 

@@ -1,5 +1,6 @@
 #include <VSL/lifetime/direct.hpp>
 #include <VSL/operation/sync_ops.hpp>
+#include <VSL/lifetime/wsi_retirement.hpp>
 #include <VSL/vulkan/synchronize.hpp>
 #include <VSL/vulkan/_pimpls.hpp>
 #include "submission.hpp"
@@ -33,11 +34,11 @@ namespace VSL_NAMESPACE {
             throw std::invalid_argument("Semaphore requires a device owner");
         if (data->reservations)
             throw std::logic_error("Semaphore is still in use by a phase");
-        if (!operation::wait_semaphore_users(*data, data.owner()->device->device))
+        if (data->wsi && !lifetime::wait_wsi(*data->wsi))
             throw std::runtime_error("Semaphore presentation or acquisition completion is unknown");
         if (auto manager = data->manager.lock())
             erase_handle(manager->semaphores, data);
-        operation::SemaphoreRecipe::Finalize(*data, *data.owner()->device);
+        lifetime::SemaphoreRecipe::Finalize(*data, *data.owner()->device);
     }
     // 各操作は入口でfenceと追跡中の送信の所有を確保する。観測で確定した保持は操作の後で解放するため、
     // deleterがこのholderを別のfenceへ代入しても、入口のfenceを操作する。
@@ -109,7 +110,7 @@ namespace VSL_NAMESPACE {
     SemaphoreHolder SynchroManager::create_semaphore(std::string name, std::size_t amount) {
         if (!amount)
             throw std::invalid_argument("Semaphore count must be positive");
-        auto placed = lifetime::make_direct<impl::SemaphoreImpl, operation::SemaphoreRecipe>(impl::ResourceHeader{data_->device}, amount);
+        auto placed = lifetime::make_direct<impl::SemaphoreImpl, lifetime::SemaphoreRecipe>(impl::ResourceHeader{data_->device}, amount);
         impl::SemaphoreRef data(*placed.value, std::move(placed.owner));
         data->manager = data_;
         data_->semaphores[std::move(name)] = data;

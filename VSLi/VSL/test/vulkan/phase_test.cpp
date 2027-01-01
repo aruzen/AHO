@@ -174,6 +174,68 @@ namespace {
         EXPECT_TRUE(original.wait(0));
         EXPECT_TRUE(second.completion().wait());
     }
+    TEST_F(PhaseCompletionVulkanIntegrationTest, SemaphoreDestroyRejectsEveryRecordingUntilTheLastCancel) {
+        auto first = make_manager().independent(1);
+        auto second = first.independent(1);
+        VSL_NAMESPACE::SynchroManager sync(device);
+        auto semaphore = sync.create_semaphore("shared");
+        auto alias = semaphore;
+        VSL_NAMESPACE::ComputePhase producer(first, std::nullopt, semaphore);
+        VSL_NAMESPACE::ComputePhase consumer(second, semaphore);
+        EXPECT_THROW(alias.destroy(), std::logic_error);
+        consumer.cancel();
+        EXPECT_THROW(sync.destroy_semaphore("shared"), std::logic_error);
+        EXPECT_TRUE(sync.get_semaphore("shared"));
+        EXPECT_EQ(semaphore.size(), 1u);
+        producer.cancel();
+        EXPECT_TRUE(sync.destroy_semaphore("shared"));
+        EXPECT_EQ(alias.size(), 0u);
+    }
+
+    TEST_F(PhaseCompletionVulkanIntegrationTest, FailedSetupReleasesEarlierReservationsAndSubmitUsesTheOriginalSignal) {
+        auto manager = make_manager().independent(1);
+        VSL_NAMESPACE::SynchroManager sync(device);
+        auto original = sync.create_semaphore("original");
+        auto destroyed = sync.create_semaphore("destroyed");
+        destroyed.destroy();
+        EXPECT_THROW((VSL_NAMESPACE::ComputePhase(manager, original, destroyed)), std::logic_error);
+        EXPECT_NO_THROW(original.destroy());
+
+        original = sync.create_semaphore("original");
+        auto other = sync.create_semaphore("other");
+        VSL_NAMESPACE::ComputePhase phase(manager, std::nullopt, original);
+        phase.calculation_finish = other;
+        EXPECT_NO_THROW(other.destroy());
+        EXPECT_THROW(original.destroy(), std::logic_error);
+        ASSERT_EQ(phase.submit(), VSL_NAMESPACE::ComputePhase::SubmitResult::SUCCESS);
+        EXPECT_THROW(original.destroy(), std::logic_error);
+        ASSERT_TRUE(phase.completion().wait());
+        EXPECT_NO_THROW(original.destroy());
+    }
+
+    TEST_F(PhaseCompletionVulkanIntegrationTest, SemaphoreReservationFollowsTheSubmissionOutcome) {
+        VSL_NAMESPACE::SynchroManager sync(device);
+        for (const auto use : {Use::IN_FLIGHT, Use::UNKNOWN, Use::NOT_SUBMITTED, Use::LOST}) {
+            SCOPED_TRACE(static_cast<int>(use));
+            auto signal = sync.create_semaphore("signal");
+            auto work = VSL_NAMESPACE::impl::make_submission_work(device.data_);
+            work->signal_semaphore.reserve(signal.data_);
+            VSL_NAMESPACE::impl::save_submit_result(*work, use);
+            VSL_NAMESPACE::impl::release_completion_resources(*work);
+            if (use == Use::IN_FLIGHT || use == Use::UNKNOWN) {
+                // 未確定の Work が移動しても、元の Work の破棄で予約を外さない。
+                auto adopted = std::make_shared<VSL_NAMESPACE::impl::SubmissionWork>(std::move(*work));
+                work = std::move(adopted);
+                EXPECT_THROW(signal.destroy(), std::logic_error);
+                EXPECT_EQ(signal.size(), 1u);
+                VSL_NAMESPACE::impl::save_submit_result(*work, Use::LOST);
+                VSL_NAMESPACE::impl::release_completion_resources(*work);
+            }
+            EXPECT_NO_THROW(signal.destroy());
+            EXPECT_EQ(signal.size(), 0u);
+        }
+    }
+
     TEST_F(PhaseCompletionVulkanIntegrationTest, SubmittedWorkRetainsItsWaitAndSignalSemaphores) {
         auto manager = make_manager();
         // 寿命の検証に失敗しても使用中のハンドルを破棄しないよう、別の参照を保持する。
@@ -195,6 +257,8 @@ namespace {
         EXPECT_GT(available_owner.use_count(), 1);
         EXPECT_GT(finished_owner.use_count(), 1);
         ASSERT_TRUE(completion.wait());
+        EXPECT_EQ(available_owner.use_count(), 1);
+        EXPECT_EQ(finished_owner.use_count(), 1);
         manager.wait_idle();
     }
     TEST_F(PhaseCompletionVulkanIntegrationTest, ExternalFenceWaitAndResetPreserveTheOriginalCompletion) {
@@ -613,6 +677,39 @@ namespace {
         }
         device.data_->device.waitIdle();
     }
+    TEST_F(PresentPhaseWindowIntegrationTest, PresentKeepsItsSignalAfterGraphicsCompletionAndAcrossCancel) {
+        make_surface();
+        ASSERT_FALSE(HasFatalFailure());
+        if (!physical.data_->device.getSurfaceSupportKHR(queue_family, surface->data_->surface))
+            GTEST_SKIP() << "Graphics queue cannot present";
+        VSL_NAMESPACE::Swapchain chain(device, surface, std::nullopt, 64, 48);
+        VSL_NAMESPACE::RenderPass pass(chain);
+        VSL_NAMESPACE::FrameBuffer target(chain, pass);
+        auto manager = make_manager().independent(1);
+        VSL_NAMESPACE::SynchroManager sync(device);
+        auto available = sync.create_semaphore("available");
+        auto finished = sync.create_semaphore("finished", chain.get_swap_image_size());
+        {
+            VSL_NAMESPACE::DefaultPhase phase(manager, chain, available, finished);
+            auto discarded = phase.completion();
+            phase.cancel();
+            EXPECT_EQ(discarded.status(), VSL_NAMESPACE::Completion::Status::CANCELLED);
+            ASSERT_TRUE(phase.completion().wait());
+        }
+        VSL_NAMESPACE::DefaultPhase phase(manager, chain, available, finished);
+        phase << VSL_NAMESPACE::command::RenderPassBegin(pass, target) << VSL_NAMESPACE::command::RenderPassEnd{};
+        ASSERT_EQ(phase.submit_commands(), VSL_NAMESPACE::ComputePhase::SubmitResult::SUCCESS);
+        ASSERT_TRUE(phase.completion().wait());
+        EXPECT_NO_THROW(available.destroy());
+        EXPECT_THROW(finished.destroy(), std::logic_error);
+        ASSERT_TRUE(sync.get_semaphore("finished"));
+        ASSERT_EQ(phase.present(), VSL_NAMESPACE::ComputePhase::SubmitResult::SUCCESS);
+        EXPECT_TRUE(finished.data_->presentation_queue);
+        EXPECT_NO_THROW(finished.destroy());
+        EXPECT_FALSE(finished.data_->presentation_queue);
+        EXPECT_EQ(finished.size(), 0u);
+    }
+
     TEST_F(PresentPhaseWindowIntegrationTest, PresentDoesNotWaitForUnrelatedUnsignaledFrameFences) {
         make_surface();
         ASSERT_FALSE(HasFatalFailure());

@@ -99,6 +99,24 @@ namespace VSL_NAMESPACE::impl {
 
     } // namespace
 
+    SemaphoreUse::~SemaphoreUse() {
+        reset();
+    }
+
+    void SemaphoreUse::reserve(const SemaphoreRef& value) {
+        if (_value || !value || !value.owner() || value->semaphores.empty())
+            throw std::logic_error("Semaphore is destroyed or already reserved by this use");
+        _value = value;
+        ++_value->reservations;
+    }
+
+    void SemaphoreUse::reset() noexcept {
+        if (_value) {
+            --_value->reservations;
+            _value = {};
+        }
+    }
+
     void retain_image(const CommandBuffer& buffer, const ImageRef& image) {
         const auto& work = buffer.data_->recording_submission;
         if (!work)
@@ -208,6 +226,8 @@ namespace VSL_NAMESPACE::impl {
         // 一覧を外してから破棄し、deleterが同じWorkを観測しても空の一覧だけを見る。
         const auto released = std::move(work.completion_resources);
         work.completion_resources.clear();
+        work.wait_semaphore.reset();
+        work.signal_semaphore.reset();
     }
 
     vk::Result observe_submission(SubmissionWork& work, std::uint64_t timeout) noexcept {
@@ -297,11 +317,14 @@ namespace VSL_NAMESPACE::impl {
     }
 
     SubmissionWork::~SubmissionWork() {
+        if (!result)
+            return; // 移動先が送信の状態と予約を引き継いだ。
         // 使用の終了を確認できない場合は、保持している実体を解放せず、状態ごとDeviceへ預ける。
         if (!wait_until_unused(*this)) {
             adopt_unresolved(*this);
             return;
         }
+        release_completion_resources(*this);
         if (command_pool && command_buffer && command_pool->command_pool)
             command_pool.owner()->device->device.freeCommandBuffers(command_pool->command_pool, 1, &command_buffer);
     }

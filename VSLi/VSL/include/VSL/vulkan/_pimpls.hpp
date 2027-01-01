@@ -143,6 +143,7 @@ namespace VSL_NAMESPACE::impl {
         FenceRef external_fence;
         vk::Fence fence;
         SubmissionUse use = SubmissionUse::RECORDING;
+        SemaphoreUse wait_semaphore, signal_semaphore;
         // Completion::retain()とCommandBuffer::retain()の保持。Workの破棄まで残す。
         std::vector<std::shared_ptr<void>> resources;
         // 使用の終了を確定した時点で回収する保持。control block単位で一度だけ登録する。
@@ -204,6 +205,7 @@ namespace VSL_NAMESPACE::impl {
         vk::Format swap_chain_image_format;
         vk::Extent2D swap_chain_extent;
         std::vector<vk::UniqueSemaphore> presentation_semaphores;
+        vk::Queue presentation_queue;
     };
 
     struct CreateInfo {
@@ -292,9 +294,14 @@ namespace VSL_NAMESPACE::impl {
     struct SynchroManagerImpl;
     // semaphoreの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
     struct SemaphoreImpl {
+        explicit SemaphoreImpl(size_t count = 0) : semaphores(count) {}
         std::weak_ptr<SynchroManagerImpl> manager;
 
         std::vector<vk::Semaphore> semaphores;
+        // 一括破棄なので、全 slot・全送信の予約が外れるまで破棄を拒否する。
+        size_t reservations = 0;
+        std::vector<vk::UniqueFence> acquire_fences;
+        vk::Queue presentation_queue;
     };
 
     // fenceの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。

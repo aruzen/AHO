@@ -44,26 +44,15 @@ namespace VSL_NAMESPACE::graphic_resource {
     }
 } // namespace VSL_NAMESPACE::graphic_resource
 
-namespace {
-    void release_descriptor_pool(const std::shared_ptr<VSL_NAMESPACE::impl::GraphicResourcePoolImpl>& data) {
-        if (data->descriptor_pool) {
-            data->device->device.destroyDescriptorPool(data->descriptor_pool);
-            data->descriptor_pool = nullptr;
-        }
-        for (auto& entry : data->resources)
-            if (auto resource = entry.lock()) {
-                resource->descriptor_set = nullptr;
-                resource->bindings.clear();
-            }
-        data->resources.clear();
-    }
-} // namespace
-
 std::tuple<VSL_NAMESPACE::graphic_resource::Pool, std::vector<VSL_NAMESPACE::graphic_resource::Resource>>
 VSL_NAMESPACE::graphic_resource::ManagerInterface::make(std::vector<BindingLayout> layouts,
                                                         std::map<Type, size_t> size,
                                                         size_t other) {
-    for (const auto& layout : layouts)
+    if (layouts.size() > MAX_POOL_SIZE)
+        throw VSL_NAMESPACE::exceptions::RuntimeException("DescriptorPool", "Too many sets for a single descriptor pool");
+    for (const auto& layout : layouts) {
+        if (!layout.data_ || !layout.data_->layout || !layout.data_.owner() || layout.data_.owner()->device != data_->device)
+            throw std::invalid_argument("Descriptor layout device mismatch");
         for (const auto& bp : layout.get_binding_points()) {
             auto& count = size[bp.binding_type];
             constexpr auto maximum = std::numeric_limits<std::uint32_t>::max();
@@ -71,13 +60,13 @@ VSL_NAMESPACE::graphic_resource::ManagerInterface::make(std::vector<BindingLayou
                 throw VSL_NAMESPACE::exceptions::RuntimeException("DescriptorPool", "Descriptor count exceeds uint32_t");
             count += bp.amount;
         }
-    auto pool = this->make(size, other);
-    const auto& [err, resources] = pool.bind(layouts);
-    if (not err) {
-        // FIXME: message
-        throw VSL_NAMESPACE::exceptions::RuntimeException("error: layout can't bind to pool.");
     }
-    return {pool, resources};
+    AllocationScope scope(*this);
+    auto pool = make(std::move(size), other);
+    auto [success, resources] = pool.bind(std::move(layouts));
+    if (!success)
+        throw VSL_NAMESPACE::exceptions::RuntimeException("DescriptorPool", "Descriptor set allocation failed");
+    return {std::move(pool), std::move(resources)};
 }
 
 VSL_NAMESPACE::graphic_resource::Pool
@@ -89,13 +78,7 @@ VSL_NAMESPACE::graphic_resource::ManagerInterface::make(std::map<Type, size_t> c
         if (amount > maximum)
             throw VSL_NAMESPACE::exceptions::RuntimeException("DescriptorPool", "Descriptor count exceeds uint32_t");
 
-    GraphicResourcePool pool;
-    pool.data_ = std::make_shared<impl::GraphicResourcePoolImpl>();
-    pool.data_->manager = _identity;
-    pool.data_->device = data_->device;
-
     std::vector<vk::DescriptorPoolSize> pool_sizes;
-    // size_t size;
     for (const auto& type : {Type::SAMPLER,
                              Type::COMBINED_IMAGE_SAMPLER,
                              Type::SAMPLED_IMAGE,
@@ -120,26 +103,13 @@ VSL_NAMESPACE::graphic_resource::ManagerInterface::make(std::map<Type, size_t> c
             pool_size.descriptorCount = static_cast<uint32_t>(count[type]);
         else
             pool_size.descriptorCount = other;
-        if (pool_size.descriptorCount != 0) {
+        if (pool_size.descriptorCount != 0)
             pool_sizes.push_back(pool_size);
-            // size += poolSize.descriptorCount;
-        }
     }
-    vk::DescriptorPoolCreateInfo pool_info;
-    pool_info.setFlags(vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet);
-    pool_info.poolSizeCount = pool_sizes.size();
-    pool_info.pPoolSizes = pool_sizes.data();
-    pool_info.maxSets = static_cast<uint32_t>(MAX_POOL_SIZE);
-    pool.data_->descriptor_pool = data_->device->device.createDescriptorPool(pool_info);
-
+    GraphicResourcePool pool{std::make_shared<impl::GraphicResourcePoolImpl>(data_->device, pool_sizes)};
+    pool.data_->manager = _identity;
     data_->pools.push_back(pool.data_);
     return pool;
-}
-
-VSL_NAMESPACE::impl::GraphicResourceManagerImpl::~GraphicResourceManagerImpl() {
-    for (auto& pool : pools) {
-        pool.reset();
-    }
 }
 
 VSL_NAMESPACE::graphic_resource::ExactAllocateManager::ExactAllocateManager(LogicalDeviceAccessor device) {
@@ -149,6 +119,7 @@ VSL_NAMESPACE::graphic_resource::ExactAllocateManager::ExactAllocateManager(Logi
 
 std::tuple<std::vector<VSL_NAMESPACE::graphic_resource::Pool>, std::vector<VSL_NAMESPACE::graphic_resource::Resource>>
 VSL_NAMESPACE::graphic_resource::ExactAllocateManager::allocate(std::vector<BindingLayout> layouts) {
+    AllocationScope scope(*this);
     std::vector<Pool> pools;
     std::vector<Resource> resources;
     pools.reserve(layouts.size());
@@ -165,8 +136,11 @@ void VSL_NAMESPACE::graphic_resource::ExactAllocateManager::destroy(const VSL_NA
     if (!pool.data_)
         return;
     const auto data = pool.data_;
+    if (std::ranges::find(data_->pools, data) == data_->pools.end())
+        return;
+    data->require_idle();
     if (std::erase(data_->pools, data) != 0)
-        release_descriptor_pool(data);
+        data->invalidate();
 }
 
 VSL_NAMESPACE::graphic_resource::OverAllocateManager::OverAllocateManager(VSL_NAMESPACE::LogicalDeviceAccessor device,
@@ -184,35 +158,40 @@ VSL_NAMESPACE::graphic_resource::OverAllocateManager::OverAllocateManager(VSL_NA
 
 std::tuple<std::vector<VSL_NAMESPACE::graphic_resource::Pool>, std::vector<VSL_NAMESPACE::graphic_resource::Resource>>
 VSL_NAMESPACE::graphic_resource::OverAllocateManager::allocate(std::vector<BindingLayout> layouts) {
-    std::tuple<std::vector<VSL_NAMESPACE::graphic_resource::Pool>, std::vector<VSL_NAMESPACE::graphic_resource::Resource>> result;
-    auto& [use_pools, resources] = result;
-    for (auto& layout : layouts) {
+    AllocationScope scope(*this);
+    std::vector<Pool> used;
+    std::vector<Resource> resources;
+    used.reserve(layouts.size());
+    resources.reserve(layouts.size());
+    for (const auto& layout : layouts) {
+        Resource allocated;
         for (auto& pool : pools) {
-            const auto& [err, resource] = pool.bind(layout);
-            if (not err)
-                continue;
-            use_pools.push_back(pool);
-            resources.push_back(resource);
-            goto found_pool;
+            auto [success, resource] = pool.bind(layout);
+            if (success) {
+                allocated = std::move(resource);
+                break;
+            }
         }
-        {
-            const auto& [pool, resource] = make({layout}, size, other);
-            pools.push_back(pool);
-            use_pools.push_back(pool);
-            resources.push_back(resource[0]);
+        if (!allocated.data_) {
+            auto [pool, batch] = make({layout}, size, other);
+            pools.push_back(std::move(pool));
+            allocated = std::move(batch.front());
         }
-    found_pool:
-        continue;
+        used.push_back(allocated.get_pool());
+        resources.push_back(std::move(allocated));
     }
-    return result;
+    return {std::move(used), std::move(resources)};
 }
 
 void VSL_NAMESPACE::graphic_resource::OverAllocateManager::destroy(const VSL_NAMESPACE::graphic_resource::Pool& pool) {
     if (!pool.data_)
         return;
     const auto data = pool.data_;
+    if (std::ranges::find(data_->pools, data) == data_->pools.end())
+        return;
+    data->require_idle();
     if (std::erase(data_->pools, data) == 0)
         return;
     std::erase_if(pools, [&](const auto& owned) { return owned.data_ == data; });
-    release_descriptor_pool(data);
+    data->invalidate();
 }

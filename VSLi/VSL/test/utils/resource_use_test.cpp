@@ -1,6 +1,8 @@
 #include <VSL/vulkan/resource_use.hpp>
 #include <VSL/utils/typed_batch.hpp>
 #include "support/render_fixture.hpp"
+#include "../../src/vulkan/submission.hpp"
+#include <functional>
 
 namespace {
     namespace t = vsl::typed;
@@ -19,6 +21,33 @@ namespace {
     const std::array<Vertex, 3> VERTICES{{{{-1, -1}, {.25f, .5f, .75f}}, {{3, -1}, {.25f, .5f, .75f}}, {{-1, 3}, {.25f, .5f, .75f}}}};
     using Set = t::DescriptorSet<0, t::UniformBinding<0, std::uint32_t, vsl::ShaderFlag::COMPUTE>, t::StorageBinding<1, std::uint32_t, vsl::ShaderFlag::COMPUTE>>;
     using Schema = t::ResourceSchema<Set>;
+
+    // 使用の観測を始める経路。OTHER_は、登録した状態とは別の状態の観測から再入する。
+    enum class Observation {
+        BUSY,
+        WAIT_ALL,
+        OTHER_BUSY,
+        OTHER_WAIT_ALL,
+    };
+
+    // stateの使用として送信し、使用完了の保持の最後のownerが外れた時点でcallbackを呼ぶ。
+    vsl::Completion submit_with_release(vsl::CommandManager manager, const vsl::ResourceUseState& state, std::function<void()> on_release);
+
+    vsl::Completion submit_with_release(vsl::CommandManager manager, const vsl::ResourceUseState& state, std::function<void()> on_release) {
+        vsl::ComputePhase phase(manager);
+        state.mark_used(phase.completion());
+        {
+            vsl::impl::CompletionRetention retention(manager.get_buffer(), 1);
+            retention.add(std::shared_ptr<int>(new int(0), [on_release = std::move(on_release)](int* value) {
+                delete value;
+                on_release();
+            }));
+            retention.commit();
+        }
+        auto result = phase.completion();
+        EXPECT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        return result;
+    }
 
     TEST_F(ResourceUseVulkanIntegrationTest, MultipleRecordingPhasesBlockCpuWritesUntilEveryUseFinishes) {
         auto manager = make_manager().independent(1);
@@ -68,6 +97,101 @@ namespace {
         EXPECT_TRUE(owner.expired());
     }
 
+    TEST_F(ResourceUseVulkanIntegrationTest, ReleaseDuringObservationMayRegisterAnotherRecordingInAnObservedState) {
+        // callbackの参照先は、保持を所有するmanagerより長く生存させる。
+        vsl::ResourceUseState first, second;
+        vsl::Completion reentered;
+        int fired = 0;
+        auto recorder = make_manager().independent(1);
+        auto manager = make_manager().independent(1);
+        const auto native = device.data_->device;
+        for (const auto observation : {Observation::BUSY, Observation::WAIT_ALL, Observation::OTHER_BUSY, Observation::OTHER_WAIT_ALL}) {
+            SCOPED_TRACE(static_cast<int>(observation));
+            fired = 0;
+            auto recording = recorder.start_phase<vsl::ComputePhase>();
+            reentered = recording.completion();
+            const bool other = observation == Observation::OTHER_BUSY || observation == Observation::OTHER_WAIT_ALL;
+            const auto submitted = submit_with_release(manager, other ? second : first, [&] {
+                ++fired;
+                // 記録中の間だけ、走査中の状態へ別の記録の使用を登録する。
+                if (reentered.data_ && reentered.data_->status == vsl::Completion::Status::PENDING)
+                    first.mark_used(reentered);
+            });
+            // VSLを通さずにGPUの完了を待ち、最初の観測で保持が解放されるようにする。
+            native.waitIdle();
+            EXPECT_EQ(fired, 0);
+            EXPECT_EQ(submitted.data_->status, vsl::Completion::Status::SUBMITTED);
+            switch (observation) {
+                case Observation::BUSY:
+                    EXPECT_TRUE(first.busy());
+                    break;
+                case Observation::WAIT_ALL:
+                    // 再登録された記録中の使用は待たずに拒否する。
+                    EXPECT_FALSE(vsl::ResourceUseState::WaitAll({&first}));
+                    break;
+                case Observation::OTHER_BUSY:
+                    EXPECT_FALSE(second.busy());
+                    break;
+                case Observation::OTHER_WAIT_ALL:
+                    // firstは走査済みで、secondの観測からfirstへ再登録される。
+                    EXPECT_FALSE(vsl::ResourceUseState::WaitAll({&first, nullptr, &second}));
+                    break;
+            }
+            EXPECT_EQ(fired, 1);
+            EXPECT_EQ(submitted.data_->status, vsl::Completion::Status::COMPLETE);
+            EXPECT_TRUE(first.busy());
+            EXPECT_FALSE(second.busy());
+            EXPECT_FALSE(first.wait(0));
+            EXPECT_THROW(first.require_idle(), std::logic_error);
+            recording.cancel();
+            EXPECT_FALSE(first.busy());
+            EXPECT_TRUE(vsl::ResourceUseState::WaitAll({&first, &second}, 0));
+            EXPECT_NO_THROW(first.require_idle());
+            EXPECT_EQ(fired, 1);
+        }
+    }
+
+    TEST_F(ResourceUseVulkanIntegrationTest, WaitAllDoesNotObserveASubmissionRegisteredDuringItsWait) {
+        // callbackの参照先は、保持を所有するmanagerより長く生存させる。
+        vsl::ResourceUseState state;
+        vsl::Completion resubmitted;
+        int fired = 0;
+        bool failed = false;
+        const auto native = device.data_->device;
+        auto recorder = make_manager().independent(1);
+        auto manager = make_manager().independent(1);
+        const auto submitted = submit_with_release(manager, state, [&] {
+            ++fired;
+            // deleterの外へ例外を出さず、失敗は後で検査する。
+            try {
+                auto phase = recorder.start_phase<vsl::ComputePhase>();
+                resubmitted = phase.completion();
+                state.mark_used(resubmitted);
+                failed = phase.submit() != vsl::ComputePhase::SubmitResult::SUCCESS;
+                // GPUで完了していても、VSLが観測するまでは送信済みのまま残る。
+                native.waitIdle();
+            } catch (...) {
+                failed = true;
+            }
+        });
+        native.waitIdle();
+        EXPECT_EQ(fired, 0);
+        EXPECT_EQ(submitted.data_->status, vsl::Completion::Status::SUBMITTED);
+
+        // 入口の送信だけを待ち、待機中に登録・送信された使用は観測しない。
+        EXPECT_FALSE(vsl::ResourceUseState::WaitAll({&state}));
+        EXPECT_EQ(fired, 1);
+        EXPECT_FALSE(failed);
+        EXPECT_EQ(submitted.data_->status, vsl::Completion::Status::COMPLETE);
+        ASSERT_TRUE(resubmitted.data_);
+        EXPECT_EQ(resubmitted.data_->status, vsl::Completion::Status::SUBMITTED);
+
+        EXPECT_TRUE(vsl::ResourceUseState::WaitAll({&state}));
+        EXPECT_EQ(resubmitted.data_->status, vsl::Completion::Status::COMPLETE);
+        EXPECT_FALSE(state.busy());
+        EXPECT_EQ(fired, 1);
+    }
+
     TEST_F(ResourceUseVulkanIntegrationTest, ExternalViewFactoriesValidateUsageAlignmentAndCapacity) {
         vsl::Buffer<vsl::MemoryType::VERTEX_BUFFER, vsl::MemoryProperty::HOST_VISIBLE> vertex(device, 32);
         vsl::Buffer<vsl::MemoryType::UNIFORM_BUFFER, vsl::MemoryProperty::HOST_VISIBLE> uniform(device, 32);
@@ -82,6 +206,8 @@ namespace {
         const auto view = UniformView::FromBuffer(uniform, 4, 8).view(1, 2);
         EXPECT_EQ(view.byte_offset(), 12u);
         EXPECT_EQ(view.size(), 2u);
+        EXPECT_EQ(view.descriptor().use.state, uniform.backend().use_state());
+        EXPECT_EQ(VertexView::FromBuffer(vertex, 1).resource_use().state, vertex.backend().use_state());
     }
 
     TEST_F(ResourceUseVulkanIntegrationTest, RetainedFrameMayOwnItsResourceUseStateWithoutACycle) {
@@ -177,6 +303,8 @@ namespace {
         phase << command;
         EXPECT_FALSE(old_use->busy());
         EXPECT_TRUE(new_use->busy());
+        EXPECT_FALSE(first.backend().use_state()->busy());
+        EXPECT_TRUE(second.backend().use_state()->busy());
         EXPECT_THROW(set.write<0>(old_view), std::logic_error);
         EXPECT_THROW(output.copy(std::span(&zero, 1)), std::logic_error);
         auto alias = set;
@@ -209,6 +337,7 @@ namespace {
             stream << batch;
             EXPECT_TRUE(first->busy());
             EXPECT_TRUE(second->busy());
+            EXPECT_TRUE(native.backend().use_state()->busy());
         }));
         EXPECT_FALSE(first->busy());
         EXPECT_FALSE(second->busy());

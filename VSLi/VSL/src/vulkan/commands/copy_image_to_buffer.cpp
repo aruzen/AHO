@@ -1,20 +1,19 @@
 #include <VSL/vulkan/commands/copy_image_to_buffer.hpp>
 
-#include <VSL/vulkan/_pimpls.hpp>
+#include <VSL/storage/buffer_impl.hpp>
 
 #include "../image_format.hpp"
+#include "../submission.hpp"
 #include <limits>
 #include <stdexcept>
 #include <utility>
 
-VSL_NAMESPACE::command::CopyImageToBuffer::CopyImageToBuffer(VSL_NAMESPACE::BufferAccessor* buffer, VSL_NAMESPACE::ImageAccessor image)
+VSL_NAMESPACE::command::CopyImageToBuffer::CopyImageToBuffer(const VSL_NAMESPACE::BufferAccessor* buffer, VSL_NAMESPACE::ImageAccessor image)
     : CopyImageToBuffer(buffer, std::move(image), ImageLayout::GENERAL) {}
 
-VSL_NAMESPACE::command::CopyImageToBuffer::CopyImageToBuffer(VSL_NAMESPACE::BufferAccessor* buffer, VSL_NAMESPACE::ImageAccessor image,
+VSL_NAMESPACE::command::CopyImageToBuffer::CopyImageToBuffer(const VSL_NAMESPACE::BufferAccessor* buffer, VSL_NAMESPACE::ImageAccessor image,
                                                              ImageLayout layout, ImageRegion region, bool host_read)
-    : CopyImageToBuffer(buffer ? buffer->backend() : impl::BufferRef{}, std::move(image), layout, region, host_read) {
-    this->buffer = buffer;
-}
+    : CopyImageToBuffer(buffer ? buffer->backend() : impl::BufferRef{}, std::move(image), layout, region, host_read) {}
 
 VSL_NAMESPACE::command::CopyImageToBuffer::CopyImageToBuffer(impl::BufferRef buffer,
                                                              VSL_NAMESPACE::ImageAccessor image, ImageLayout layout,
@@ -24,11 +23,11 @@ VSL_NAMESPACE::command::CopyImageToBuffer::CopyImageToBuffer(impl::BufferRef buf
 VSL_NAMESPACE::command::CopyImageToBuffer::CopyImageToBuffer(impl::BufferRef buffer,
                                                              VSL_NAMESPACE::ImageAccessor image, ImageLayout layout,
                                                              ImageRegion region, bool host_read, std::size_t offset, std::size_t size)
-    : image(std::move(image)), buffer(nullptr), layout(layout), region(region), host_read(host_read),
+    : image(std::move(image)), layout(layout), region(region), host_read(host_read),
       _destination(std::move(buffer)), _destination_offset(offset), _destination_size(size) {}
 
 VSL_NAMESPACE::command::ImageCopyInfo VSL_NAMESPACE::command::CopyImageToBuffer::Describe(ImageAccessor image, ImageRegion region) {
-    if (!image.data_ || !image.data_->image || !image.data_.owner()->device)
+    if (!image.data_ || !image.data_.owner() || !image.data_->image || !image.data_.owner()->device)
         throw std::invalid_argument("Image copy requires a valid image");
     const auto& source = *image.data_;
     if (!contain(source.usage, ImageType::TRANSFER_SRC) || source.samples != SampleCount::ONE ||
@@ -57,7 +56,7 @@ VSL_NAMESPACE::command::ImageCopyInfo VSL_NAMESPACE::command::CopyImageToBuffer:
 VSL_NAMESPACE::command::ImageCopyInfo VSL_NAMESPACE::command::CopyImageToBuffer::description() const {
     const auto info = Describe(image, region);
     const auto& destination = _destination;
-    if (!destination || !destination->buffer || destination.owner()->device != image.data_.owner()->device)
+    if (!destination || !destination.owner() || !destination->buffer || destination.owner()->device != image.data_.owner()->device)
         throw std::invalid_argument("Image copy requires a destination on the same device");
     if (!contain(destination->usage, MemoryType::TRANSFER_DESTINATION))
         throw std::invalid_argument("Image copy requires TransferDestination buffer usage");
@@ -75,13 +74,12 @@ VSL_NAMESPACE::command::ImageCopyInfo VSL_NAMESPACE::command::CopyImageToBuffer:
 
 void VSL_NAMESPACE::command::CopyImageToBuffer::invoke(CommandPool pool, CommandBuffer buffer, CommandManager manager) {
     const auto info = description();
+    impl::prepare_image_transfer(buffer, manager, image.data_, _destination);
+    record(buffer, info);
+}
+
+void VSL_NAMESPACE::command::CopyImageToBuffer::record(CommandBuffer& buffer, const ImageCopyInfo& info) const {
     const auto& destination = _destination;
-    if (!buffer.data_ || !buffer.data_->command_pool || !manager.data_ ||
-        manager.data_->device != image.data_.owner()->device ||
-        buffer.data_->command_pool.owner()->device != image.data_.owner()->device)
-        throw std::invalid_argument("Image copy requires a command buffer on the same device");
-    buffer.retain(image.data_.owner());
-    buffer.retain(destination.owner());
     const auto& area = info.region;
     vk::BufferImageCopy copy{
         .bufferOffset = _destination_offset,

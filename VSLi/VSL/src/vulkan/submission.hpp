@@ -1,16 +1,34 @@
 #pragma once
 #include <VSL/vulkan/_pimpls.hpp>
+#include <VSL/vulkan/phase.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 // 送信の結果とWorkの保持を扱う内部処理。
 // 同期の観測で結果を確定し、phase・ring・結果の状態を公開してから、寿命の処理で使用完了の保持を解放する。
 namespace VSL_NAMESPACE::impl {
+    // 記録対象の物理世代と追加の使用情報を一度に登録する。手動記録の保持は呼び出し側が担当する。
+    struct BufferUse {
+        std::span<const BufferRef> sources;
+        const ResourceUse& extra;
+    };
+    void record_buffer_uses(const CommandBuffer& buffer, std::initializer_list<BufferUse> uses);
+    void record_buffer_use(const CommandBuffer& buffer, std::span<const BufferRef> sources, const ResourceUse& extra = {});
+
+    // 使用状態の登録を伴わない単一の所有者も、同じ control block の照合を通す。
+    template<class T>
+    void retain_until_completion(const CommandBuffer& buffer, const std::shared_ptr<T>& owner);
+    void prepare_image_transfer(const CommandBuffer& buffer, const CommandManager& manager, const ImageRef& image,
+                                const BufferRef& storage, const ResourceUse& extra = {});
+
     // 記録中のWorkへ、使用の終了で回収する保持を登録する。
-    // 領域の予約と記録中の検証を登録とnative記録より前に行い、commitしない登録は破棄時に取り消す。
+    // 複数件の領域は先に予約する。native 記録前に保持を済ませ、commit しない登録は破棄時に取り消す。
     // Phaseを通さない手動記録では保持を追加しない。
     class CompletionRetention {
         std::shared_ptr<SubmissionWork> _work;
@@ -24,7 +42,8 @@ namespace VSL_NAMESPACE::impl {
         CompletionRetention(const CompletionRetention&) = delete;
         CompletionRetention& operator=(const CompletionRetention&) = delete;
         // Workが同じcontrol blockを保持済みなら追加しない。
-        void add(std::shared_ptr<void> owner);
+        template<class T>
+        void add(const std::shared_ptr<T>& owner);
         void commit() noexcept { _committed = true; }
     };
 
@@ -47,6 +66,33 @@ namespace VSL_NAMESPACE::impl {
         void settle_device_idle(vk::Result idle) noexcept;
         // 使用の終了を確認できない送信があれば、変更の前にlogic_errorで拒否する。
         void require_unused(const char* message) const;
+    };
+
+    // 呼び出し元のringとは別の1 slotで記録し、明示的に送信して完了を待つ同期転送。
+    // 親のdevice・queue・command_poolを共有し、専用のcommand bufferを持つ別のmanagerで記録する。
+    // 呼び出し元のring・記録・slot・取得済み画像・Workを変更しないため、記録中の親Phaseと併用できる。
+    // 送信せずに破棄した場合と記録中の例外では、送信せずに取り消す。送信・待機の失敗は例外にし、再送しない。
+    // 使用の終了を確認できないWorkは専用ringのslotに残り、ringの破棄でcommand bufferとpoolごとDeviceへ預ける。
+    class ExclusiveSubmission {
+        ComputePhase _phase;
+
+    public:
+        explicit ExclusiveSubmission(CommandManager parent);
+        ~ExclusiveSubmission();
+        ExclusiveSubmission(const ExclusiveSubmission&) = delete;
+        ExclusiveSubmission& operator=(const ExclusiveSubmission&) = delete;
+        // 記録先の専用manager。Commandの記録と使用状態の登録に使う。
+        CommandManager manager() const { return _phase.manager; }
+        // 記録中のnative command buffer。
+        vk::CommandBuffer command() const;
+        // 送信し、この送信のfenceで完了を待つ。
+        void submit_and_wait();
+        // 送信し、graphics queueの完了を待った結果でこの送信だけを確定する。fenceは重ねて照会しない。
+        // device lostは取消を確定して例外、その他の待機エラーはWorkを未確定のまま例外にする。
+        void submit_and_wait_queue_idle();
+
+    private:
+        Completion submit();
     };
 
     std::shared_ptr<SubmissionWork> make_submission_work(std::shared_ptr<LogicalDeviceImpl> device);
@@ -84,4 +130,25 @@ namespace VSL_NAMESPACE::impl {
     void collect_unresolved(LogicalDeviceImpl& device, vk::Result idle) noexcept;
     // 預けているWorkの数。
     std::size_t unresolved_count(LogicalDeviceImpl& device) noexcept;
+
+    template<class T>
+    void CompletionRetention::add(const std::shared_ptr<T>& owner) {
+        if (!_work || !owner.use_count())
+            return;
+        const auto same = [&](const std::shared_ptr<void>& held) { return !held.owner_before(owner) && !owner.owner_before(held); };
+        if (std::ranges::any_of(_work->completion_resources, same) || std::ranges::any_of(_work->resources, same))
+            return;
+        if (!_reserved)
+            throw std::logic_error("Resource retention exceeds its reservation");
+        // 異なる型の alias も control block を比較し、初回だけ強参照を取得する。
+        _work->completion_resources.emplace_back(owner);
+        --_reserved;
+    }
+
+    template<class T>
+    void retain_until_completion(const CommandBuffer& buffer, const std::shared_ptr<T>& owner) {
+        CompletionRetention retention(buffer, 1);
+        retention.add(owner);
+        retention.commit();
+    }
 } // namespace VSL_NAMESPACE::impl

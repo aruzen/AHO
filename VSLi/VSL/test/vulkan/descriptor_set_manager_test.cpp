@@ -29,6 +29,82 @@ namespace {
         EXPECT_TRUE(manager.pools.empty());
         EXPECT_EQ(manager.other, 0u);
     }
+
+    TEST_F(DescriptorManagerVulkanIntegrationTest, FailedInitialWritesRollBackOnlyNewPools) {
+        using namespace vsl::graphic_resource;
+        auto fail_second_write = [&](ManagerInterface& manager) {
+            const auto previous = manager.data_->pools;
+            const std::vector layouts{*binding, *binding};
+            const std::vector buffers{*output, *output};
+            const std::vector<std::size_t> bindings{0, 99};
+            EXPECT_THROW(manager.make(layouts, buffers, bindings), vsl::exceptions::RuntimeException);
+            EXPECT_EQ(manager.data_->pools, previous);
+            EXPECT_THROW(manager.allocate(layouts, buffers, bindings), vsl::exceptions::RuntimeException);
+            EXPECT_EQ(manager.data_->pools, previous);
+        };
+        fail_second_write(*resources);
+        ExpectSequence(execute(101), 101);
+
+        OverAllocateManager manager(device);
+        manager.size[Type::STORAGE_BUFFER] = 4;
+        fail_second_write(manager);
+        EXPECT_TRUE(manager.pools.empty());
+        auto [owned, sets] = manager.allocate({*binding});
+        fail_second_write(manager);
+        ASSERT_EQ(manager.pools.size(), 1u);
+        EXPECT_EQ(manager.pools.front().data_, owned.front().data_);
+        EXPECT_NO_THROW(sets.front().update(&*output));
+    }
+
+    TEST_F(DescriptorManagerVulkanIntegrationTest, OversizedBatchDoesNotPublishAPoolOrConsumeSetSlots) {
+        using namespace vsl::graphic_resource;
+        const auto previous = resources->data_->pools;
+        EXPECT_THROW(resources->make(std::vector(MAX_POOL_SIZE + 1, *binding)), vsl::exceptions::RuntimeException);
+        EXPECT_EQ(resources->data_->pools, previous);
+        auto spare = resources->make(std::map<Type, size_t>{{Type::STORAGE_BUFFER, MAX_POOL_SIZE}});
+        auto [ok, first] = spare.bind(*binding);
+        ASSERT_TRUE(ok);
+        auto [full, rejected] = spare.bind(MAX_POOL_SIZE, *binding);
+        EXPECT_FALSE(full);
+        EXPECT_TRUE(rejected.empty());
+        EXPECT_EQ(spare.data_->resources.size(), 1u);
+        EXPECT_FALSE(std::get<0>(spare.bind(SIZE_MAX, *binding)));
+        EXPECT_NO_THROW(first.update(&*output));
+    }
+
+    TEST_F(DescriptorManagerVulkanIntegrationTest, InvalidSecondLayoutRollsBackEarlierAllocations) {
+        using namespace vsl::graphic_resource;
+        auto invalid = *binding;
+        invalid.data_ = {};
+        const auto previous = resources->data_->pools;
+        EXPECT_THROW(resources->allocate({*binding, invalid}), std::invalid_argument);
+        EXPECT_EQ(resources->data_->pools, previous);
+
+        OverAllocateManager manager(device);
+        EXPECT_THROW(manager.allocate({*binding, invalid}), std::invalid_argument);
+        EXPECT_TRUE(manager.pools.empty());
+        EXPECT_TRUE(manager.data_->pools.empty());
+        EXPECT_NO_THROW(manager.allocate({*binding}));
+    }
+
+    TEST_F(DescriptorManagerVulkanIntegrationTest, BusySiblingGuardsTheOverAllocatorCacheUntilCancellation) {
+        using namespace vsl::graphic_resource;
+        OverAllocateManager manager(device, {{Type::STORAGE_BUFFER, 2}});
+        auto [owners, sets] = manager.allocate({*binding, *binding});
+        ASSERT_EQ(owners[0].data_, owners[1].data_);
+        auto commands = make_manager();
+        auto phase = commands.start_phase<vsl::ComputePhase>();
+        sets[1].resource_use()->record(commands.get_buffer());
+        EXPECT_THROW(manager.destroy(manager.pools.front()), std::logic_error);
+        ASSERT_EQ(manager.pools.size(), 1u);
+        EXPECT_TRUE(sets[0].data_->descriptor_set);
+        phase.cancel();
+        manager.destroy(manager.pools.front());
+        EXPECT_TRUE(manager.pools.empty());
+        EXPECT_FALSE(sets[0].data_->descriptor_set);
+        EXPECT_FALSE(sets[1].data_->descriptor_set);
+        EXPECT_THROW(sets[1].update(&*output), std::logic_error);
+    }
     TEST_F(DescriptorManagerVulkanIntegrationTest,
            OverAllocateReturnsOnePoolPerResourceAndReusesCapacity) {
         using namespace vsl::graphic_resource;

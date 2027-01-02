@@ -41,6 +41,21 @@ namespace {
         EXPECT_EQ(width, 128);
         EXPECT_EQ(height, 96);
     }
+    TEST_F(WindowPluginWindowIntegrationTest, CloseFromFramebufferCallbackDefersNativeDestruction) {
+        auto* handle = static_cast<GLFWwindow*>(window->data_->window_handle);
+        window->add_plugin<vsl::window_plugin::HookResize>([](vsl::PureWindow current, int, int) {
+            EXPECT_TRUE(current.close());
+            EXPECT_FALSE(current);
+            EXPECT_EQ(vsl::PureWindow::CollectClosedWindows(), 0u);
+        });
+        const auto callback = glfwSetFramebufferSizeCallback(handle, nullptr);
+        ASSERT_NE(callback, nullptr);
+        callback(handle, 128, 96);
+        EXPECT_FALSE(*window);
+        EXPECT_EQ(vsl::PureWindow::CollectClosedWindows(), 1u);
+        EXPECT_EQ(vsl::PureWindow::CollectClosedWindows(), 0u);
+    }
+
     TEST_F(WindowPluginWindowIntegrationTest, ResizeHookCanCreateWindowsWithoutInvalidatingDispatch) {
         vsl::PureWindow other("resize hook neighbor", 32, 24);
         std::vector<vsl::PureWindow> created;

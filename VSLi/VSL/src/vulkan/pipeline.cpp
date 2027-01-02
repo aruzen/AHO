@@ -2,6 +2,7 @@
 #include <VSL/vulkan/render_pass.hpp>
 
 #include <VSL/vulkan/_pimpls.hpp>
+#include "submission.hpp"
 #include <VSL/lifetime/direct.hpp>
 #include <VSL/operation/pipeline_ops.hpp>
 
@@ -26,7 +27,7 @@ VSL_NAMESPACE::GraphicsPipeline::GraphicsPipeline(VSL_NAMESPACE::PipelineLayoutA
 }
 
 void VSL_NAMESPACE::GraphicsPipeline::invoke(VSL_NAMESPACE::CommandPool pool, VSL_NAMESPACE::CommandBuffer buffer, VSL_NAMESPACE::CommandManager manager) {
-    buffer.retain(data_.owner());
+    impl::retain_until_completion(buffer, data_.owner());
     operation::bind_pipeline(*data_, buffer.data_->command_buffers[buffer.get_current_buffer_idx()]);
 }
 
@@ -40,6 +41,6 @@ VSL_NAMESPACE::ComputePipeline::ComputePipeline(VSL_NAMESPACE::PipelineLayoutAcc
 }
 
 void VSL_NAMESPACE::ComputePipeline::invoke(VSL_NAMESPACE::CommandPool pool, VSL_NAMESPACE::CommandBuffer buffer, VSL_NAMESPACE::CommandManager manager) {
-    buffer.retain(data_.owner());
+    impl::retain_until_completion(buffer, data_.owner());
     operation::bind_pipeline(*data_, buffer.data_->command_buffers[buffer.get_current_buffer_idx()]);
 }

@@ -1,4 +1,5 @@
 #include "support/compute_fixture.hpp"
+#include <VSL/storage/buffer_impl.hpp>
 namespace {
     using BindGraphicResourceVulkanIntegrationTest = vsl_test::ComputeVulkanIntegrationTest;
     TEST_F(BindGraphicResourceVulkanIntegrationTest, SingleAndVectorResourcesBindToComputeShader) {
@@ -96,6 +97,23 @@ namespace {
         std::memcpy(actual.data(), mapped.data, sizeof(actual));
         ExpectSequence(actual, base);
     }
+    TEST_F(DescriptorResourceLifetimeVulkanIntegrationTest, BindGuardsTheCurrentGenerationAndTheEntirePool) {
+        auto manager = make_manager();
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        vsl::command::BindGraphicResource bind(resource, vsl::graphic_resource::BindingDestination::COMPUTE);
+        StorageBuffer replacement(device, COUNT * sizeof(std::uint32_t));
+        resource.update(&replacement);
+        phase << *pipeline << bind;
+        EXPECT_FALSE(output->backend().use_state()->busy());
+        ASSERT_TRUE(replacement.backend().use_state()->busy());
+        EXPECT_THROW(resource.update(&*output), std::logic_error);
+        EXPECT_THROW(resources->destroy(pool), std::logic_error);
+        phase.cancel();
+        EXPECT_FALSE(replacement.backend().use_state()->busy());
+        EXPECT_NO_THROW(resource.update(&*output));
+        EXPECT_NO_THROW(resources->destroy(pool));
+    }
+
     TEST_F(DescriptorResourceLifetimeVulkanIntegrationTest, DispatchKeepsDescriptorBufferAndPipelineAliveUntilCompletion) {
         auto manager = make_manager();
         vsl::Completion completion;
@@ -104,6 +122,7 @@ namespace {
         const auto* output_impl = output->backend().get();
         std::weak_ptr<vsl::impl::GraphicResourceImpl> weak_resource = resource.data_;
         std::weak_ptr<vsl::impl::ResourceHeader> weak_pipeline = pipeline->data_.owner();
+        std::weak_ptr<vsl::impl::ResourceHeader> weak_layout = layout->data_.owner();
         {
             auto phase = manager.start_phase<vsl::ComputePhase>();
             completion = phase.completion();
@@ -123,6 +142,7 @@ namespace {
             output.reset();
             EXPECT_FALSE(weak_resource.expired());
             EXPECT_FALSE(weak_pipeline.expired());
+            EXPECT_FALSE(weak_layout.expired());
             auto buffer = manager.get_buffer();
             vk::MemoryBarrier barrier{.srcAccessMask = vk::AccessFlagBits::eShaderWrite,
                                       .dstAccessMask = vk::AccessFlagBits::eHostRead};
@@ -130,10 +150,13 @@ namespace {
                 vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eHost, {}, barrier, {}, {});
             EXPECT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
         }
-        ASSERT_TRUE(completion.wait());
         auto output_owner = weak_output.lock();
+        ASSERT_TRUE(completion.wait());
+        EXPECT_TRUE(weak_resource.expired());
+        EXPECT_TRUE(weak_pipeline.expired());
+        EXPECT_TRUE(weak_layout.expired());
         ASSERT_TRUE(output_owner);
-        // holderで寿命を延ばさず、Completionが保持する既存のマップから結果を読む。
+        // 完了後の読み取りは CPU 側で確保した所有で行う。
         ASSERT_TRUE(vsl::contain(output_impl->properties, vsl::MemoryProperty::HOST_COHERENT));
         const auto* values = static_cast<const std::uint32_t*>(output_impl->mapped);
         ASSERT_NE(values, nullptr);

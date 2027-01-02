@@ -31,13 +31,18 @@ namespace {
                 weak_source = source.backend().owner();
                 phase << vsl::command::ImageUpload(&source, *image, vsl::ImageLayout::UNDEFINED,
                                                    {.x = 1, .y = 1, .width = 1, .height = 1}, 4);
+                EXPECT_TRUE(source.backend().use_state()->busy());
             }
             EXPECT_FALSE(weak_source.expired());
             phase << vsl::command::ImageReadback(&destination, *image, vsl::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            EXPECT_TRUE(destination.backend().use_state()->busy());
             image.reset();
             EXPECT_FALSE(weak_image.expired());
             ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
             ASSERT_TRUE(phase.completion().wait());
+            EXPECT_TRUE(weak_source.expired());
+            EXPECT_TRUE(weak_image.expired());
+            EXPECT_FALSE(destination.backend().use_state()->busy());
         }
 
         const auto bytes = destination_mapping.read(16);
@@ -56,6 +61,35 @@ namespace {
         EXPECT_TRUE(weak_image.expired());
     }
 
+    TEST_F(ImageUploadVulkanIntegrationTest, CancellationReleasesOnlyTheCapturedGenerations) {
+        using Image = vsl::Image<vsl::ImageType::SAMPLED | vsl::ImageType::TRANSFER_DST | vsl::ImageType::TRANSFER_SRC>;
+        Image image(device, 2, 2, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
+        using Storage = vsl::StagingBuffer<vsl::MemoryType::TRANSFER_DESTINATION>;
+        Storage source(device, 16), destination(device, 16);
+        auto manager = make_manager();
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        const auto work = manager.get_buffer().data_->recording_submission;
+        const auto before = work->completion_resources.size();
+        const auto legacy = work->resources.size();
+        auto upload = vsl::command::ImageUpload(&source, image, vsl::ImageLayout::UNDEFINED);
+        auto readback = vsl::command::ImageReadback(&destination, image, vsl::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+        auto old_source = source;
+        auto old_destination = destination;
+        source = Storage(device, 16);
+        destination = Storage(device, 16);
+        phase << upload << readback;
+        EXPECT_THROW(old_source.copy(0u), std::logic_error);
+        EXPECT_THROW(old_destination.copy(0u), std::logic_error);
+        EXPECT_TRUE(source.copy(0u));
+        EXPECT_TRUE(destination.copy(0u));
+        EXPECT_EQ(work->completion_resources.size(), before + 3);
+        EXPECT_EQ(work->resources.size(), legacy);
+        phase.cancel();
+        EXPECT_TRUE(old_source.copy(0u));
+        EXPECT_TRUE(old_destination.copy(0u));
+        EXPECT_TRUE(work->completion_resources.empty());
+    }
+
     TEST_F(ImageUploadVulkanIntegrationTest, RejectsInvalidUsageLayoutAndRangesBeforeRecording) {
         using Image = vsl::Image<vsl::ImageType::SAMPLED | vsl::ImageType::TRANSFER_DST>;
         Image image(device, 2, 2, vsl::data_format::UNSIGNED_NORMALIZED8_RGBA);
@@ -68,6 +102,8 @@ namespace {
         EXPECT_THROW(phase << vsl::command::ImageUpload(&source, image, vsl::ImageLayout::UNDEFINED, {.x = 2, .width = 1, .height = 1}), std::out_of_range);
         EXPECT_THROW(phase << vsl::command::ImageUpload(&source, image, vsl::ImageLayout::UNDEFINED, {}, 4), std::out_of_range);
         EXPECT_THROW(phase << vsl::command::ImageUpload(&source, image, vsl::ImageLayout::UNDEFINED, {.width = 1, .height = 1}, 1), std::invalid_argument);
+        EXPECT_FALSE(source.backend().use_state()->busy());
+        EXPECT_TRUE(manager.get_buffer().data_->recording_submission->completion_resources.empty());
         phase.cancel();
     }
 } // namespace

@@ -1,6 +1,9 @@
 #include "support/vulkan_fixture.hpp"
 #include "../../../src/vulkan/submission.hpp"
+#include <VSL/vulkan/commands/bind_index_buffers.hpp>
+#include <VSL/vulkan/commands/bind_vertex_buffers.hpp>
 #include <VSL/vulkan/commands/copy_buffer.hpp>
+#include <functional>
 
 namespace {
     class CopyBufferVulkanIntegrationTest : public vsl_test::VulkanIntegrationTest {
@@ -17,12 +20,40 @@ namespace {
     // ownerのcontrol blockを共有し、実体だけが異なるAccessor。
     vsl::BufferAccessor share_owner(const std::shared_ptr<SharedOwner>& owner, const vsl::impl::BufferRef& buffer);
 
+    // statesの使用と解放時に呼ぶon_releaseを登録した前回の送信を行い、nativeの待機だけでGPU完了にして次のslotへ進める。
+    // on_releaseが参照するローカルは、前回のWorkを持つmanagerより先に宣言しておく。
+    vsl::Completion submit_finished_previous(const vsl::LogicalDeviceAccessor& device, vsl::CommandManager& manager,
+                                             std::initializer_list<std::shared_ptr<vsl::ResourceUseState>> states, std::function<void()> on_release);
+
     bool CopyBufferVulkanIntegrationTest::validate_vulkan() const {
         return true;
     }
 
     vsl::BufferAccessor share_owner(const std::shared_ptr<SharedOwner>& owner, const vsl::impl::BufferRef& buffer) {
         return vsl::BufferAccessor(vsl::impl::BufferRef(*buffer, std::shared_ptr<vsl::impl::ResourceHeader>(owner, buffer.owner().get())));
+    }
+
+    vsl::Completion submit_finished_previous(const vsl::LogicalDeviceAccessor& device, vsl::CommandManager& manager,
+                                             std::initializer_list<std::shared_ptr<vsl::ResourceUseState>> states, std::function<void()> on_release) {
+        auto previous = manager.start_phase<vsl::ComputePhase>();
+        const auto completion = previous.completion();
+        const auto buffer = manager.get_buffer();
+        for (const auto& state : states)
+            state->mark_used(buffer.completion());
+        auto owner = std::shared_ptr<int>(new int(0), [release = std::move(on_release)](const int* value) {
+            delete value;
+            release();
+        });
+        vsl::impl::CompletionRetention retention(buffer, 1);
+        retention.add(owner);
+        retention.commit();
+        owner.reset();
+        EXPECT_EQ(previous.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+
+        // VSLでは観測せずにGPU完了にし、前回のslotを再利用しないよう次のslotへ進める。
+        device.data_->device.waitIdle();
+        manager.get_buffer().next();
+        return completion;
     }
 
     TEST_F(CopyBufferVulkanIntegrationTest, UnalignedRangesAndDeferredCommandsRetainTheOriginalBuffers) {
@@ -136,7 +167,7 @@ namespace {
 
     TEST_F(CopyBufferVulkanIntegrationTest, SubmissionOnAnotherSlotLeavesThePreviousResultAndRetention) {
         auto manager = make_manager().independent(2);
-        // 2つの送信は別のBufferを使う。同じBufferへの記録は前の使用を観測するため、slotの独立性の検査に混ぜない。
+        // 2つの送信は別のBufferを使い、slotの独立性だけを検査する。
         Native first_source(device, 4), second_source(device, 4), destination(device, 4), second_destination(device, 4);
         auto mapping = destination.data();
         mapping.write(std::array<std::byte, 4>{});
@@ -170,6 +201,79 @@ namespace {
         EXPECT_EQ(first_source.backend().owner().use_count(), first_owners);
         EXPECT_EQ(mapping.read(4)[0], std::byte{11});
         EXPECT_EQ(second_mapping.read(4)[0], std::byte{21});
+    }
+
+    TEST_F(CopyBufferVulkanIntegrationTest, RecordingDoesNotReleaseAFinishedButUnobservedPreviousWork) {
+        const std::array<std::byte, 4> expected{std::byte{31}, std::byte{32}, std::byte{33}, std::byte{34}};
+        const std::array<std::byte, 4> replacement{std::byte{41}, std::byte{42}, std::byte{43}, std::byte{44}};
+        const std::array<std::byte, 4> untouched{std::byte{51}, std::byte{52}, std::byte{53}, std::byte{54}};
+        // 前回のWorkの保持が参照するローカルは、そのWorkを持つmanagerより先に宣言する。
+        Native source(device, 4), destination(device, 4), other_source(device, 4), other_destination(device, 4);
+        source.data().write(expected);
+        destination.data().write(std::array<std::byte, 4>{});
+        other_source.data().write(replacement);
+        other_destination.data().write(untouched);
+        vsl::command::CopyBuffer copy(&source, &destination, 4, 0, 0, true);
+        const auto logical = std::make_shared<vsl::ResourceUseState>();
+        bool reassigned = false;
+        auto manager = make_manager().independent(2);
+        // 元のsourceと追加の論理状態を使う前回の送信は、解放時にcommandを別のBufferの組へ差し替える。
+        const auto previous_completion = submit_finished_previous(device, manager, {source.backend().use_state(), logical}, [&] {
+            copy = vsl::command::CopyBuffer(&other_source, &other_destination, 4, 0, 0, true);
+            reassigned = true;
+        });
+        vsl::Completion current;
+        {
+            auto phase = manager.start_phase<vsl::ComputePhase>();
+            auto buffer = manager.get_buffer();
+            copy.record(buffer, manager, {logical}, {});
+            // 物理と追加の使用登録は前回の完了を照会せず、記録中にcommandは差し替わらない。
+            EXPECT_FALSE(reassigned);
+            EXPECT_EQ(previous_completion.data_->status, vsl::Completion::Status::SUBMITTED);
+            current = phase.completion();
+            ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        }
+        // 現在の送信の確定は前回の送信を観測しない。
+        ASSERT_TRUE(current.wait());
+        EXPECT_FALSE(reassigned);
+        // 元の両端でコピーし、差し替え先の転送先は変更しない。
+        EXPECT_EQ(std::memcmp(destination.data().read(4).data(), expected.data(), expected.size()), 0);
+        EXPECT_EQ(std::memcmp(other_destination.data().read(4).data(), untouched.data(), untouched.size()), 0);
+
+        // 前回の完了を明示的に確認した時点で保持が解放され、commandが差し替わる。
+        EXPECT_TRUE(previous_completion.wait());
+        EXPECT_TRUE(reassigned);
+    }
+
+    TEST_F(CopyBufferVulkanIntegrationTest, BindingsDoNotReleaseAFinishedButUnobservedPreviousWork) {
+        const std::array<float, 6> positions{-1, -1, 3, -1, -1, 3};
+        const std::array<std::uint32_t, 3> values{0, 1, 2};
+        using Vertex = vsl::StagingBuffer<vsl::MemoryType::VERTEX_BUFFER>;
+        using Index = vsl::StagingBuffer<vsl::MemoryType::INDEX_BUFFER>;
+        // 前回のWorkの保持が参照するローカルは、そのWorkを持つmanagerより先に宣言する。
+        Vertex position(device, positions), color(device, positions);
+        Index indices(device, values);
+        vsl::command::BindVertexBuffer vertices(position, color);
+        vsl::command::BindIndexBuffer index(indices);
+        bool released = false;
+        auto manager = make_manager().independent(2);
+        // 修正前でも複数頂点の借用を無効にしないよう、解放時はcommandを代入せず通知だけ行う。
+        const auto previous_completion = submit_finished_previous(device, manager, {position.backend().use_state(), indices.backend().use_state()},
+                                                                  [&] { released = true; });
+        {
+            // Phaseの<<はcommandを複製するため、呼び出し元のcommandを直接記録する。
+            auto phase = manager.start_phase<vsl::ComputePhase>();
+            vertices.invoke(manager.get_pool(), manager.get_buffer(), manager);
+            index.invoke(manager.get_pool(), manager.get_buffer(), manager);
+            EXPECT_FALSE(released);
+            EXPECT_EQ(previous_completion.data_->status, vsl::Completion::Status::SUBMITTED);
+            // 一覧の全Bufferを登録する。前回の使用を持つBufferはここで照会しない。
+            EXPECT_TRUE(color.backend().use_state()->busy());
+            phase.cancel();
+        }
+
+        EXPECT_TRUE(previous_completion.wait());
+        EXPECT_TRUE(released);
     }
 
     TEST_F(CopyBufferVulkanIntegrationTest, CancellationReleasesRetainedBuffersBeforeThePhaseIsDestroyed) {
@@ -210,6 +314,42 @@ namespace {
         EXPECT_EQ(owner.use_count(), owners + 1);
         phase.cancel();
         EXPECT_EQ(owner.use_count(), owners);
+    }
+
+    TEST_F(CopyBufferVulkanIntegrationTest, ValidatesBothEndsBeforeRegisteringPhysicalAndLogicalUses) {
+        auto manager = make_manager();
+        auto buffer = manager.get_buffer();
+        Native a(device, 4), b(device, 4);
+        const vsl::command::CopyBuffer copy(&a, &b, 4);
+        auto logical = std::make_shared<vsl::ResourceUseState>();
+        const vsl::ResourceUse source{a.backend().use_state(), a.backend().owner(), logical};
+        auto owner = std::make_shared<int>(42);
+        const vsl::ResourceUse destination{b.backend().use_state(), std::shared_ptr<void>(owner, nullptr), {}};
+        EXPECT_THROW(copy.record(buffer, manager, {}, destination), std::logic_error);
+
+        auto phase = manager.start_phase<vsl::ComputePhase>();
+        const vsl::BufferAccessor unowned(vsl::impl::BufferRef(*a.backend(), {}));
+        EXPECT_THROW(vsl::command::CopyBuffer(&unowned, &b, 4).record(buffer, manager, source, destination), std::invalid_argument);
+        auto invalid = manager;
+        invalid.data_.reset();
+        EXPECT_THROW(copy.record(buffer, invalid, source, destination), std::invalid_argument);
+        EXPECT_FALSE(logical->busy());
+        EXPECT_FALSE(source.state->busy());
+        EXPECT_FALSE(destination.state->busy());
+        const auto work = buffer.data_->recording_submission;
+        EXPECT_TRUE(work->completion_resources.empty());
+        copy.record(buffer, manager, source, destination);
+        // nullptr を指す alias も所有者を持つ。送信元の同じ所有者は一度だけ登録する。
+        EXPECT_EQ(work->completion_resources.size(), 3u);
+        EXPECT_EQ(owner.use_count(), 3);
+        EXPECT_TRUE(logical->busy());
+        EXPECT_TRUE(source.state->busy());
+        EXPECT_TRUE(destination.state->busy());
+        phase.cancel();
+        EXPECT_EQ(owner.use_count(), 2);
+        EXPECT_FALSE(logical->busy());
+        EXPECT_FALSE(source.state->busy());
+        EXPECT_FALSE(destination.state->busy());
     }
 
     TEST_F(CopyBufferVulkanIntegrationTest, FailedRegistrationReleasesItsReferences) {

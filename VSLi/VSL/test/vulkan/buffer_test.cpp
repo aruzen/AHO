@@ -3,6 +3,8 @@
 #include <limits>
 #include "support/compile_probe.hpp"
 #include "support/render_fixture.hpp"
+#include "../../src/vulkan/submission.hpp"
+#include <VSL/storage/buffer_impl.hpp>
 #include <VSL/vulkan/buffer.hpp>
 #include <VSL/vulkan/commands/image_readback.hpp>
 
@@ -275,26 +277,32 @@ namespace {
         auto manager = make_manager();
         auto mapping = destination.data(sizeof(payload), 3 * sizeof(std::uint32_t));
         EXPECT_TRUE(mapping.copy_by_buffer(manager, &source));
-        {
-            auto phase = manager.start_phase<vsl::ComputePhase>();
-            vk::MemoryBarrier visible{.srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eHostRead};
-            auto commands = manager.get_buffer();
-            commands.data_->command_buffers[commands.get_current_buffer_idx()].pipelineBarrier(
-                vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost, {}, visible, {}, {});
-            ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
-            ASSERT_TRUE(phase.completion().wait());
-        }
+
+        // 同期コピーは完了とhost readの可視化まで済ませて戻る。
         const std::array<std::uint32_t, 8> expected{10, 20, 30, 101, 102, 60, 70, 80};
-        auto contents = destination.data();
-        contents.invalidate(sizeof(expected));
-        EXPECT_EQ(std::memcmp(contents.data, expected.data(), sizeof(expected)), 0);
+        EXPECT_EQ(std::memcmp(destination.data().read(sizeof(expected)).data(), expected.data(), sizeof(expected)), 0);
     }
-    TEST_F(BufferVulkanIntegrationTest, BufferTransferRejectsNullSourceAndOverlappingStorage) {
+    TEST_F(BufferVulkanIntegrationTest, BufferTransferRejectsNullOwnerlessAndOverlappingEndpoints) {
         HostBuffer buffer(device, std::size_t{16});
         auto alias = buffer;
         auto manager = make_manager();
         EXPECT_THROW(buffer.copy_by_buffer(manager, nullptr), std::invalid_argument);
         EXPECT_THROW(buffer.copy_by_buffer(manager, &alias), std::invalid_argument);
+
+        // 所有単位のない参照は、転送元・転送先・holderのいずれでも親Deviceを読む前に拒否する。
+        vsl::BufferAccessor ownerless{vsl::impl::BufferRef{*alias.backend(), nullptr}};
+        HostBuffer other(device, std::size_t{16});
+        vsl::BufferAccessor::LocalBufferHolder ownerless_view(&ownerless, std::size_t{16}, 0);
+        EXPECT_THROW(other.copy_by_buffer(manager, &ownerless), std::invalid_argument);
+        EXPECT_THROW(ownerless.copy_by_buffer(manager, &other), std::invalid_argument);
+        EXPECT_THROW(ownerless_view.copy_by_buffer(manager, &other), std::invalid_argument);
+    }
+    TEST_F(BufferVulkanIntegrationTest, MappedBufferTransferRejectsItsOwnNativeBufferAtANonZeroOffset) {
+        // 両用途を持つbufferで、同じnative bufferの拒否が範囲検査のout_of_rangeより先に働くことを確かめる。
+        vsl::Buffer<vsl::MemoryType::TRANSFER_SOURCE | vsl::MemoryType::TRANSFER_DESTINATION, vsl::MemoryProperty::HOST_VISIBLE> buffer(device, std::size_t{16});
+        auto tail = buffer.data(std::size_t{12}, 4);
+        auto manager = make_manager();
+        EXPECT_THROW(tail.copy_by_buffer(manager, &buffer), std::invalid_argument);
     }
     TEST_F(BufferVulkanIntegrationTest, BufferTransferRejectsBuffersWithoutTransferUsage) {
         vsl::Buffer<vsl::MemoryType::UNIFORM_BUFFER, vsl::MemoryProperty::HOST_VISIBLE> uniform(device, std::size_t{16});
@@ -304,24 +312,107 @@ namespace {
         EXPECT_THROW(uniform.copy_by_buffer(manager, &transfer), std::invalid_argument);
     }
     TEST_F(BufferVulkanIntegrationTest, SuccessfulBufferTransferReturnsTrue) {
-        std::array<std::uint32_t, 2> expected{47, 53};
+        const std::array<std::uint32_t, 2> expected{47, 53};
+        const std::array<std::uint32_t, 2> replacement{59, 61};
+        HostBuffer source(device, expected), next(device, replacement);
+        auto manager = make_manager();
+        auto mapped = [&] {
+            HostBuffer destination(device, sizeof(expected));
+            EXPECT_TRUE(destination.copy_by_buffer(manager, &source));
+            EXPECT_EQ(std::memcmp(destination.data().read(sizeof(expected)).data(), expected.data(), sizeof(expected)), 0);
+            return destination.data(sizeof(expected));
+        }();
+
+        // 元のfacadeを解放した後も、holderが保持する実体で読み戻しと二度目の転送ができる。
+        EXPECT_EQ(std::memcmp(mapped.read(sizeof(expected)).data(), expected.data(), sizeof(expected)), 0);
+        EXPECT_TRUE(mapped.copy_by_buffer(manager, &next));
+        EXPECT_EQ(std::memcmp(mapped.read(sizeof(replacement)).data(), replacement.data(), sizeof(replacement)), 0);
+    }
+    TEST_F(BufferVulkanIntegrationTest, SynchronousTransferLeavesTheRecordingParentUntouched) {
+        const std::array<std::uint32_t, 2> expected{67, 71};
         HostBuffer source(device, expected), destination(device, sizeof(expected));
         auto manager = make_manager();
-        EXPECT_TRUE(destination.copy_by_buffer(manager, &source));
-        {
-            auto phase = manager.start_phase<vsl::ComputePhase>();
-            vk::MemoryBarrier host_visibility{};
-            host_visibility.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
-            host_visibility.dstAccessMask = vk::AccessFlagBits::eHostRead;
-            auto commands = manager.get_buffer();
-            commands.data_->command_buffers[commands.get_current_buffer_idx()].pipelineBarrier(
-                vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost, {}, host_visibility, {}, {});
+        const auto ring = manager.get_buffer().data_;
+        const auto source_owners = source.backend().owner().use_count();
+        const auto destination_owners = destination.backend().owner().use_count();
+        for (const bool submit : {true, false}) {
+            SCOPED_TRACE(submit);
+            vsl::ComputePhase parent(manager);
+            const auto recording = ring->recording_submission;
+            const auto slot = ring->recording_slot;
+            const auto submissions = ring->submissions;
+            ring->acquired_image_index = 1;
+            ASSERT_TRUE(destination.copy_by_buffer(manager, &source));
+            EXPECT_EQ(std::memcmp(destination.data().read(sizeof(expected)).data(), expected.data(), sizeof(expected)), 0);
+
+            // 親の記録・slot・取得済み画像・Workは変わらず、両端は親の送信に登録されない。
+            EXPECT_TRUE(ring->recording);
+            EXPECT_EQ(ring->recording_submission, recording);
+            EXPECT_EQ(ring->recording_slot, slot);
+            EXPECT_EQ(ring->submissions, submissions);
+            EXPECT_EQ(ring->acquired_image_index, 1u);
+            EXPECT_TRUE(recording->completion_resources.empty());
+            // 専用の送信が保持した所有者と使用状態は、完了の確定で回収済み。
+            EXPECT_FALSE(source.backend()->use.busy());
+            EXPECT_FALSE(destination.backend()->use.busy());
+            EXPECT_EQ(source.backend().owner().use_count(), source_owners);
+            EXPECT_EQ(destination.backend().owner().use_count(), destination_owners);
+
+            ring->acquired_image_index.reset();
+            if (submit) {
+                EXPECT_EQ(parent.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+                EXPECT_TRUE(parent.completion().wait());
+            } else {
+                parent.cancel();
+                EXPECT_EQ(parent.completion().status(), vsl::Completion::Status::CANCELLED);
+            }
         }
+    }
+    TEST_F(BufferVulkanIntegrationTest, SynchronousTransferKeepsTheCheckedEndpointsWhenAPreviousWorkReassignsThem) {
+        const std::array<std::uint32_t, 2> expected{73, 79};
+        const std::array<std::uint32_t, 2> replacement{83, 89};
+        const std::array<std::uint32_t, 2> untouched{97, 101};
+        // 前回のWorkの保持が参照するローカルは、そのWorkを持つmanagerより先に宣言する。
+        HostBuffer source(device, expected), destination(device, sizeof(expected));
+        HostBuffer other_source(device, replacement), other_destination(device, untouched);
+        const auto original = destination.data(sizeof(expected));
+        bool reassigned = false;
+        auto manager = make_manager();
+        vsl::Completion previous_completion;
+        {
+            // 元のsourceを使う前回の送信に、解放時に両端を別のBufferへ差し替える所有者を登録する。
+            vsl::ComputePhase previous(manager);
+            previous_completion = previous.completion();
+            const auto buffer = manager.get_buffer();
+            source.backend()->use.mark_used(buffer.completion());
+            auto owner = std::shared_ptr<int>(new int(0), [&](const int* value) {
+                delete value;
+                source = other_source;
+                destination = other_destination;
+                reassigned = true;
+            });
+            vsl::impl::CompletionRetention retention(buffer, 1);
+            retention.add(owner);
+            retention.commit();
+            owner.reset();
+            ASSERT_EQ(previous.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        }
+
+        // nativeの待機だけを行い、VSLでは前回の完了をまだ観測しない。
         device.data_->device.waitIdle();
-        auto mapped = destination.data(sizeof(expected));
-        EXPECT_EQ(std::memcmp(mapped.data, expected.data(), sizeof(expected)), 0);
-        EXPECT_TRUE(mapped.copy_by_buffer(manager, &source));
-        EXPECT_EQ(std::memcmp(mapped.data, expected.data(), sizeof(expected)), 0);
+        ASSERT_FALSE(reassigned);
+
+        // 両端の使用登録はGPUを照会しないため、同期コピーの途中で前回のWorkは解放されない。
+        ASSERT_TRUE(destination.copy_by_buffer(manager, &source));
+        EXPECT_FALSE(reassigned);
+        EXPECT_EQ(previous_completion.data_->status, vsl::Completion::Status::SUBMITTED);
+        // 元の両端でコピーし、差し替え先の転送先は変更しない。
+        EXPECT_EQ(std::memcmp(original.read(sizeof(expected)).data(), expected.data(), sizeof(expected)), 0);
+        EXPECT_EQ(std::memcmp(other_destination.data().read(sizeof(untouched)).data(), untouched.data(), sizeof(untouched)), 0);
+
+        // 前回の完了を明示的に確認した時点で保持が解放され、両端が差し替わる。
+        EXPECT_TRUE(previous_completion.wait());
+        EXPECT_TRUE(reassigned);
     }
     TEST_F(BufferVulkanIntegrationTest, DeviceLocalFactoryUploadsThePayloadWithThePublicConstructorOrder) {
         auto manager = make_manager();

@@ -247,6 +247,29 @@ namespace {
             EXPECT_EQ(pixels.bytes[i], red[i % red.size()]);
     }
 
+    TEST_F(TextureUpdateVulkanIntegrationTest, TextureUploadReleasesTheAhoOwnerAtCompletionOrCancellation) {
+        auto manager = make_manager();
+        resource::Texture texture(device, 1, 1);
+        for (bool cancel : {true, false}) {
+            auto phase = manager.start_phase<vsl::ComputePhase>();
+            std::weak_ptr<void> owner;
+            {
+                aho::resource::Buffer<aho::resource::BufferType::GPU_FRIENDLY> upload(device, 4);
+                auto snapshot = upload.native();
+                ASSERT_TRUE(snapshot.copy(0u));
+                owner = upload.binding().owner();
+                phase << texture.update(upload);
+                EXPECT_THROW(snapshot.copy(1u), std::logic_error);
+            }
+            EXPECT_FALSE(owner.expired());
+            if (cancel)
+                phase.cancel();
+            else
+                submit(phase);
+            EXPECT_TRUE(owner.expired());
+        }
+    }
+
     TEST_F(TextureUpdateVulkanIntegrationTest, CustomVSLBufferUsesTheSameTextureUpdateAndBusyTracking) {
         using Native = vsl::Buffer<vsl::MemoryType::TRANSFER_SOURCE, vsl::MemoryProperty::HOST_VISIBLE>;
         auto source = aho::resource::make_custom_buffer(Native(device, 4));

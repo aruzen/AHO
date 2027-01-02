@@ -3,10 +3,13 @@
 #include <VSL/vulkan/buffer.hpp>
 #include <VSL/vulkan/buffer_and_image_accessor.hpp>
 #include <VSL/vulkan/phase.hpp>
+#include <VSL/vulkan/resource_use.hpp>
 #include <VSL/vulkan/commands/copy_image_to_buffer.hpp>
-#include <VSL/lifetime/direct.hpp>
+#include <VSL/lifetime/resource_placement.hpp>
 #include <VSL/operation/buffer_ops.hpp>
+#include "submission.hpp"
 
+#include <optional>
 #include <source_location>
 #include <stdexcept>
 #include <cstring>
@@ -33,49 +36,65 @@ std::uint32_t VSL_NAMESPACE::impl::helper::find_memory_type(VSL_NAMESPACE::impl:
     throw VSL_NAMESPACE::exceptions::RuntimeException("MemoryTypeNotFound", "No compatible memory type satisfies the requested properties");
 }
 
-static bool copy_buffer(const VSL_NAMESPACE::impl::BufferRef& destination, VSL_NAMESPACE::CommandManager command_manager,
-                        VSL_NAMESPACE::BufferAccessor* buf, std::size_t offset = 0, std::optional<std::size_t> size = std::nullopt) {
-    const auto source = buf ? buf->backend() : VSL_NAMESPACE::impl::BufferRef{};
-    if (!source || !destination || !source->buffer || !destination->buffer ||
-        !source.owner()->device || source.owner()->device != destination.owner()->device || !command_manager.data_ ||
-        command_manager.data_->device != destination.owner()->device)
-        throw std::invalid_argument("Buffer copy requires valid buffers and a command manager on the same device");
-    if (!VSL_NAMESPACE::contain(source->usage, VSL_NAMESPACE::MemoryType::TRANSFER_SOURCE) ||
-        !VSL_NAMESPACE::contain(destination->usage, VSL_NAMESPACE::MemoryType::TRANSFER_DESTINATION))
-        throw std::invalid_argument("Buffer copy requires TransferSource and TransferDestination usage");
-    if (source->buffer == destination->buffer)
-        throw std::invalid_argument("Buffer copy source and destination must not overlap");
-    if (offset > destination->requirement_size)
-        throw std::out_of_range("Buffer copy destination offset exceeds storage");
-    const auto remaining = destination->requirement_size - offset;
-    const auto capacity = size.value_or(remaining);
-    if (capacity > remaining || source->requirement_size > capacity)
-        throw std::out_of_range("Buffer copy exceeds destination range");
+namespace {
+    // 同期コピーの両端・親Device・native handle・managerを検査する。
+    // 所有単位のない参照は、親Deviceを逆参照する前に拒否する。
+    void require_copy_endpoints(const VSL_NAMESPACE::impl::BufferRef& source, const VSL_NAMESPACE::impl::BufferRef& destination,
+                                const VSL_NAMESPACE::CommandManager& manager);
+    // sourceの全量をdestinationのoffsetへ同期的にコピーする。sizeはholderが許す転送先の上限。
+    // 検査はすべてcommandの確保前に行う。呼び出し元とは別の1 slotで記録し、graphics queueの完了を待つ。
+    // 両端の所有者と使用状態は専用の送信が保持し、使用の終了を確認できなければ解放しない。
+    bool copy_buffer(const VSL_NAMESPACE::impl::BufferRef& source, const VSL_NAMESPACE::impl::BufferRef& destination,
+                     VSL_NAMESPACE::CommandManager manager, std::size_t offset = 0, std::optional<std::size_t> size = std::nullopt);
 
-    auto command_buf = command_manager.make_exclusive_buffer();
+    void require_copy_endpoints(const VSL_NAMESPACE::impl::BufferRef& source, const VSL_NAMESPACE::impl::BufferRef& destination,
+                                const VSL_NAMESPACE::CommandManager& manager) {
+        if (!source || !destination || !source.owner() || !destination.owner())
+            throw std::invalid_argument("Buffer copy requires owned source and destination buffers");
 
-    auto vk_command_buf = command_buf.data_->command_buffers[0];
+        const auto& device = source.owner()->device;
+        if (!device || device != destination.owner()->device || !source->buffer || !destination->buffer ||
+            !manager.data_ || manager.data_->device != device)
+            throw std::invalid_argument("Buffer copy requires valid buffers and a command manager on the same device");
 
-    vk::CommandBufferBeginInfo begin_info;
-    vk_command_buf.begin(begin_info);
+        // 同期コピーは常にsourceの全量を扱うため、同じnative bufferへの転送は必ず自身と重なる。
+        // 非ゼロoffsetのholderでは範囲検査がout_of_rangeを先に返すので、従来どおりinvalid_argumentとしてここで拒否する。
+        if (source->buffer == destination->buffer)
+            throw std::invalid_argument("Buffer copy ranges must not overlap");
+    }
 
-    vk::BufferCopy copy_region{.srcOffset = 0, .dstOffset = offset, .size = source->requirement_size};
-    vk_command_buf.copyBuffer(source->buffer, destination->buffer, {copy_region});
+    bool copy_buffer(const VSL_NAMESPACE::impl::BufferRef& source, const VSL_NAMESPACE::impl::BufferRef& destination,
+                     VSL_NAMESPACE::CommandManager manager, std::size_t offset, std::optional<std::size_t> size) {
+        require_copy_endpoints(source, destination, manager);
 
-    vk_command_buf.end();
+        // 転送先が実際にhost-visibleなら、完了後のhost readまで可視にする。
+        const auto bytes = source->requirement_size;
+        const bool host_read = VSL_NAMESPACE::contain(destination->properties, VSL_NAMESPACE::MemoryProperty::HOST_VISIBLE);
+        VSL_NAMESPACE::operation::validate_buffer_copy(*source, *destination, bytes, 0, offset, host_read);
+        // validate_buffer_copyでoffset <= requirement_sizeを確かめた後なので、減算は折り返さない。
+        if (size && (*size > destination->requirement_size - offset || bytes > *size))
+            throw std::out_of_range("Buffer copy exceeds destination range");
 
-    vk::SubmitInfo submit_info;
-    submit_info.commandBufferCount = 1;
-    submit_info.pCommandBuffers = &vk_command_buf;
-
-    command_manager.data_->graphics_queue.submit({submit_info});
-    command_manager.data_->graphics_queue.waitIdle();
-
-    return true;
-}
+        // 両端は呼び出し元の可変なメンバを借りている。事前検査した実体をここで確定し、以後はこの参照だけを使う。
+        const auto& source_impl = *source;
+        const auto& destination_impl = *destination;
+        VSL_NAMESPACE::impl::ExclusiveSubmission transfer(std::move(manager));
+        // command::CopyBufferと同じく、両端の所有者と物理状態を専用のWorkに登録してから記録する。
+        // 使用登録はGPUを照会せず、前回のWorkの保持も解放しないため、登録中に両端は代入されない。
+        const VSL_NAMESPACE::ResourceUse untracked{};
+        const VSL_NAMESPACE::impl::BufferUse from{{&source, 1}, untracked};
+        const VSL_NAMESPACE::impl::BufferUse to{{&destination, 1}, untracked};
+        VSL_NAMESPACE::impl::record_buffer_uses(transfer.manager().get_buffer(), {from, to});
+        VSL_NAMESPACE::operation::record_buffer_copy(transfer.command(), source_impl, destination_impl, bytes, 0, offset, host_read);
+        transfer.submit_and_wait_queue_idle();
+        return true;
+    }
+} // namespace
 
 bool VSL_NAMESPACE::BufferAccessor::copy_by_buffer(CommandManager manager, BufferAccessor* source) {
-    return copy_buffer(_storage, std::move(manager), source);
+    if (!source)
+        throw std::invalid_argument("Buffer copy requires a source buffer");
+    return copy_buffer(source->backend(), _storage, std::move(manager));
 }
 
 bool VSL_NAMESPACE::BufferAccessor::copy_by_image(CommandManager manager, const VSL_NAMESPACE::ImageAccessor& image) {
@@ -117,6 +136,12 @@ void VSL_NAMESPACE::BufferAccessor::flush(LocalBufferHolder& holder) {
     if (!_storage)
         throw std::logic_error("Buffer is empty");
     FlushBuffer(holder, _storage->usage, _storage->properties, _storage->sharing);
+}
+
+VSL_NAMESPACE::BufferAccessor::LocalBufferHolder VSL_NAMESPACE::BufferAccessor::map_for_copy() {
+    if (_storage)
+        _storage->use.require_idle();
+    return data();
 }
 
 void VSL_NAMESPACE::BufferAccessor::flush_copied(LocalBufferHolder& holder, std::size_t bytes) {
@@ -178,11 +203,7 @@ std::shared_ptr<VSL_NAMESPACE::ResourceUseState> VSL_NAMESPACE::impl::BufferRef:
 VSL_NAMESPACE::impl::BufferRef
 VSL_NAMESPACE::BufferAccessor::MakeBuffer(LogicalDeviceAccessor device, size_t size, MemoryType mem_type,
                                           MemoryProperty mem_property, SharingMode sharing_mode) {
-    operation::validate_buffer_request(device.data_.get(), size, mem_type);
-    const impl::BufferRequest request{.size = size, .usage = mem_type, .properties = mem_property, .sharing = sharing_mode};
-    // 初期化途中の例外では、作成済みのnative資源を同じrecipeで回収してから再送出する。
-    auto placed = lifetime::make_direct<impl::BufferImpl, operation::BufferRecipe>(impl::ResourceHeader{device.data_}, request);
-    return impl::BufferRef(*placed.value, std::move(placed.owner));
+    return lifetime::make_resource<operation::BufferRecipe>(std::move(device.data_), {.size = size, .usage = mem_type, .properties = mem_property, .sharing = sharing_mode});
 }
 
 void VSL_NAMESPACE::BufferAccessor::FlushBuffer(LocalBufferHolder& holder, MemoryType, MemoryProperty mem_property, SharingMode) {
@@ -220,7 +241,9 @@ bool VSL_NAMESPACE::BufferAccessor::LocalBufferHolder::copy_by_image(CommandMana
 bool VSL_NAMESPACE::BufferAccessor::LocalBufferHolder::copy_by_buffer(CommandManager manager, BufferAccessor* buffer) {
     if (!_owner)
         throw std::logic_error("Buffer mapping is empty");
-    return copy_buffer(_owner, std::move(manager), buffer, offset, size);
+    if (!buffer)
+        throw std::invalid_argument("Buffer copy requires a source buffer");
+    return copy_buffer(buffer->backend(), _owner, std::move(manager), offset, size);
 }
 
 VSL_NAMESPACE::BufferAccessor::LocalBufferHolder::~LocalBufferHolder() = default;

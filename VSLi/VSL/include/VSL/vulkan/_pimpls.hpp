@@ -6,6 +6,7 @@
 #include "sampler.hpp"
 
 #include <compare>
+#include <span>
 
 #ifdef _MSC_VER
 #define VK_USE_PLATFORM_WIN32_KHR
@@ -67,15 +68,34 @@ namespace VSL_NAMESPACE::impl {
         std::vector<vk::PhysicalDevice> devices = {};
     };
 
+    struct NativeWindow;
     struct SurfaceImpl {
         std::shared_ptr<VulkanImplAccessor> vulkan;
 
         vk::SurfaceKHR surface;
-        void* window;
+        std::shared_ptr<NativeWindow> window;
 
         ~SurfaceImpl();
     };
 
+    // 同じ所有単位に複数の set があっても、依存の更新・解除は binding ごとに行う。
+    class OwnershipGraph {
+    public:
+        using Owner = std::weak_ptr<void>;
+        void replace(const Owner& source, const void* key, std::vector<Owner> targets);
+        void remove(const Owner& source, const void* key) noexcept;
+
+    private:
+        struct Edges {
+            const void* key;
+            std::vector<Owner> targets;
+        };
+        std::mutex _mutex;
+        std::multimap<Owner, Edges, std::owner_less<>> _edges;
+        void erase(const Owner& source, const void* key) noexcept;
+    };
+
+    struct WsiUse;
     struct LogicalDeviceImpl {
         std::shared_ptr<PhysicalDeviceImpl> parent_device;
 
@@ -86,6 +106,8 @@ namespace VSL_NAMESPACE::impl {
         // Workの侵入リストで、追加時に確保しない。各WorkがDeviceを保持するため、回収まで破棄されない。
         std::mutex unresolved_mutex;
         std::shared_ptr<SubmissionWork> unresolved_submissions;
+        std::shared_ptr<WsiUse> unresolved_wsi;
+        OwnershipGraph descriptor_owners;
 
         ~LogicalDeviceImpl();
     };
@@ -124,6 +146,7 @@ namespace VSL_NAMESPACE::impl {
         FenceRef external_fence;
         vk::Fence fence;
         SubmissionUse use = SubmissionUse::RECORDING;
+        SemaphoreUse wait_semaphore, signal_semaphore;
         // Completion::retain()とCommandBuffer::retain()の保持。Workの破棄まで残す。
         std::vector<std::shared_ptr<void>> resources;
         // 使用の終了を確定した時点で回収する保持。control block単位で一度だけ登録する。
@@ -185,6 +208,7 @@ namespace VSL_NAMESPACE::impl {
         vk::Format swap_chain_image_format;
         vk::Extent2D swap_chain_extent;
         std::vector<vk::UniqueSemaphore> presentation_semaphores;
+        std::shared_ptr<WsiUse> wsi;
     };
 
     struct CreateInfo {
@@ -273,9 +297,13 @@ namespace VSL_NAMESPACE::impl {
     struct SynchroManagerImpl;
     // semaphoreの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
     struct SemaphoreImpl {
+        explicit SemaphoreImpl(size_t count = 0) : semaphores(count) {}
         std::weak_ptr<SynchroManagerImpl> manager;
 
         std::vector<vk::Semaphore> semaphores;
+        // 一括破棄なので、全 slot・全送信の予約が外れるまで破棄を拒否する。
+        size_t reservations = 0;
+        std::shared_ptr<WsiUse> wsi;
     };
 
     // fenceの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
@@ -312,26 +340,6 @@ namespace VSL_NAMESPACE::impl {
         SharingMode sharing = SharingMode::EXCLUSIVE;
     };
 
-    // Bufferの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
-    // 構築時のpropertiesは要求値で、初期化後は選択したmemory typeの値になる。
-    // 使用状態は物理世代ごとに一つで、同じ実体を参照する全てのAccessor・view・記録が共有する。
-    struct BufferImpl {
-        explicit BufferImpl(const BufferRequest& request) noexcept
-            : requirement_size(request.size), usage(request.usage), properties(request.properties), sharing(request.sharing) {}
-        BufferImpl(const BufferImpl&) = delete;
-        BufferImpl& operator=(const BufferImpl&) = delete;
-
-        vk::Buffer buffer;
-        vk::DeviceMemory device_mem;
-        size_t requirement_size = 0, allocated_size = 0;
-        MemoryType usage = MemoryType::NONE;
-        MemoryProperty properties = MemoryProperty::NONE;
-        SharingMode sharing = SharingMode::EXCLUSIVE;
-        void* mapped = nullptr;
-        vk::DeviceSize atom_size = 1;
-        ResourceUseState use;
-    };
-
     // descriptor set layoutの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
     struct ResourceBindingLayoutImpl {
         explicit ResourceBindingLayoutImpl(std::vector<vk::DescriptorSetLayoutBinding> bindings) noexcept : layout_bindings(std::move(bindings)) {}
@@ -363,15 +371,34 @@ namespace VSL_NAMESPACE::impl {
         vk::DescriptorPool descriptor_pool;
         std::vector<std::weak_ptr<GraphicResourceImpl>> resources;
 
+        GraphicResourcePoolImpl(std::shared_ptr<LogicalDeviceImpl> parent, std::span<const vk::DescriptorPoolSize> sizes);
+        GraphicResourcePoolImpl(const GraphicResourcePoolImpl&) = delete;
+        GraphicResourcePoolImpl& operator=(const GraphicResourcePoolImpl&) = delete;
+        bool allocate(std::span<const std::shared_ptr<GraphicResourceImpl>> sets);
+        void require_idle() const;
+        void invalidate() noexcept;
         ~GraphicResourcePoolImpl();
     };
 
     struct GraphicResourceImpl {
-        std::shared_ptr<impl::GraphicResourcePoolImpl> pool;
-        BindingLayoutRef layout;
+        // 同居する親は先に構築された slot を借用する。単独配置だけが親を所有する。
+        GraphicResourcePoolImpl* pool;
+        ResourceBindingLayoutImpl* layout;
+        std::shared_ptr<GraphicResourcePoolImpl> pool_owner;
+        std::shared_ptr<ResourceHeader> layout_owner;
 
         vk::DescriptorSet descriptor_set;
-        std::map<std::uint32_t, std::vector<std::shared_ptr<void>>> bindings;
+        ResourceUseGroup use;
+
+        // 配列要素の所有と使用状態は同じ更新で公開する。set 自身への強参照は保存しない。
+        GraphicResourceImpl(GraphicResourcePoolImpl& parent, ResourceBindingLayoutImpl& schema);
+        GraphicResourceImpl(GraphicResourcePoolImpl& parent, ResourceBindingLayoutImpl& schema, const std::shared_ptr<void>& arena);
+        GraphicResourceImpl(const GraphicResourceImpl&) = delete;
+        GraphicResourceImpl& operator=(const GraphicResourceImpl&) = delete;
+        static std::shared_ptr<GraphicResourceImpl> Create(std::shared_ptr<GraphicResourcePoolImpl> parent, BindingLayoutRef schema);
+        void write(vk::WriteDescriptorSet write, std::vector<DescriptorElement> elements);
+        void require_complete() const;
+        void invalidate() noexcept;
 
         ~GraphicResourceImpl();
     };

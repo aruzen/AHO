@@ -8,15 +8,21 @@
 
 `ResourceAllocationSchema`へフレームごとのScene UBOと共有Palette UBOを宣言する。`TypedResourceBundle`が要素型・usage・bindingからbufferとdescriptorを生成し、接続する。手書きの`SceneFrame` constructorとwrite接続を削除し、`SceneFrame`は生成されたFrame型のaliasにした。
 
+bundleはdescriptor managerを渡さない`Bundle(context.commands())`で構築し、schemaからpool・layout・setを配置する。scene.hppでは`AHO_TYPED_STATIC_LAYOUT`の有無で配置を選ぶ。定義時は`TypedResourceBundle<Allocation, StaticBufferPlacement>`で、frameごと・共有資源ごとのCPU側`BufferImpl`を1ブロックへ固定配置し、descriptorは別のarenaに置く。未定義時は`TypedResourceBundle<Allocation>`の動的配置で、frameごと・共有資源ごとの寿命群でBufferとdescriptorを1つのarenaへ同居させる。どちらもVulkanのデバイスメモリはBufferごとに確保する。CMakeは`VSL::StaticLayout`ターゲットがあればこの定義を付ける。
+
 Paletteは`initialize_shared`で一度初期化する。毎フレーム、色・カメラ位置・aspect比・時刻を`resources.update(phase, callback)`で現在の枠へ書き込み、`resources.get(phase)`から`frame.bind_resources(...)`で両setを描画へ渡す。内部のTypedFrameResourcesと既存Phaseが枠の前回送信の完了を待つため、使用中のUBOを更新しない。
 
 標準3枠ではbuffer 4個、descriptor set 4個、descriptor 4個、論理payload 112 bytesを計画する。Sceneの3個とPaletteの1個で、全bindingが共有のPalette setは1個を再利用する。実際のGPU allocation sizeはdriverのrequirementsによって別途決まる。
 
 quadごとの位置・scale・回転速度はpush snapshotで渡す。pushの値自体は時間で変えず、アニメーションはUBOの時刻を使用する。画像の変化だけでpushとUBOの効果が混同されないようにした。vertex/indexは構築後に変更しない。
 
-device・descriptor manager・render pass・format・viewport/scissorは公開`RenderContext`から取得する。Sampleから`data_`／`data2`への直接アクセスを除いた。保持したcontextはresize後の描画先に追従する。
+device・command manager・render pass・format・viewport/scissorは公開`RenderContext`から取得する。Sampleから`data_`／`data2`への直接アクセスを除いた。保持したcontextはresize後の描画先に追従する。
 
 swapchain/標準pass/framebufferはAHOのWindowに任せる。GPU完了後のWindowResizeHookPluginでattachment形式を確認し、互換ならTyped pipelineを保持する。viewport/scissorは毎フレーム動的に設定し、形式が変わればpipelineを再生成する。標準windowの1色attachment・subpass 0を使う。
+
+## 開発ツリーとインストール済みpackage
+
+サンプルのCMakeは`AHO::AHOLi`(と存在すれば`VSL::StaticLayout`)だけにリンクし、手動のinclude・linkディレクトリを持たない。開発ツリーでは従来どおり`AHO_BUILD_TYPED_EXAMPLE=ON`で追加され、`VSL_STATIC_LAYOUT=ON`なら固定配置になる。`tools/cmake/check_installed_package.py --gpu`は同じCMakeをソースごと一時領域へコピーし、インストール済みpackageに対してビルドして`--verify`を実行する。手順は[installed-package.md](installed-package.md#gpu転送と描画の検査)を参照。
 
 ## 今回追加して解消した不足
 
@@ -27,7 +33,7 @@ swapchain/標準pass/framebufferはAHOのWindowに任せる。GPU完了後のWin
 
 型付き資源の所有、callbackとaliasの契約は[typed-frame-resources.md](typed-frame-resources.md)、割当宣言と自動生成は[typed-resource-allocation.md](typed-resource-allocation.md)を参照。
 
-入力イベント、起動、swapchain、画像保存は動的APIを使用する。一括arena確保、CPU object配置とGPU実メモリ要件を含む計画は今後の課題。
+入力イベント、起動、swapchain、画像保存は動的APIを使用する。bundleのCPU側Buffer実体は`VSL::StaticLayout`で固定配置を選べる。GPUの実メモリ要件を含めたデバイスメモリの一括確保は扱っていない。
 
 ## 画像検証
 

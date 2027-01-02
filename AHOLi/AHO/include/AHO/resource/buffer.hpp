@@ -54,14 +54,21 @@ namespace AHO_NAMESPACE::resource {
     };
 
     namespace detail {
-        // Submissionはresourceだけを保持し、Completionを持つこの状態は保持しない。
-        struct BufferState : VSL_NAMESPACE::ResourceUseState {
+        struct BufferState {
+            // AHO の更新制約は世代をまたぐ。物理的な使用は現在の BufferImpl から取得する。
+            VSL_NAMESPACE::ResourceUseState logical;
             VSL_NAMESPACE::LogicalDeviceAccessor device;
             std::weak_ptr<void> resource;
-            VSL_NAMESPACE::BufferAccessor* native = nullptr;
+            const VSL_NAMESPACE::BufferAccessor* native = nullptr;
             std::size_t size = 0;
             bool host_readable = false;
             std::shared_ptr<Buffer<BufferType::GPU_FRIENDLY>> staging;
+
+            std::shared_ptr<VSL_NAMESPACE::ResourceUseState> physical() const;
+            bool busy() const;
+            bool wait(std::uint64_t timeout) const;
+            void require_idle() const;
+            void check_available(const VSL_NAMESPACE::Completion& completion) const;
         };
 
         template<typename Storage, typename Customization>
@@ -81,7 +88,8 @@ namespace AHO_NAMESPACE::resource {
     public:
         std::size_t size() const;
         VSL_NAMESPACE::LogicalDeviceAccessor device() const;
-        VSL_NAMESPACE::BufferAccessor& native() const;
+        const VSL_NAMESPACE::BufferAccessor& native() const&;
+        const VSL_NAMESPACE::BufferAccessor& native() const&& = delete;
         std::shared_ptr<void> owner() const;
         bool host_readable() const;
         VSL_NAMESPACE::ResourceUse resource_use() const;
@@ -155,7 +163,7 @@ namespace AHO_NAMESPACE::resource {
 
             Resource& resource() const;
 
-            void replace(std::size_t capacity, bool preserve)
+            void replace(std::size_t capacity, std::span<const std::byte> contents)
             requires resizable_storage<Storage, Customization>;
 
         protected:
@@ -178,9 +186,9 @@ namespace AHO_NAMESPACE::resource {
 
             BufferBinding binding() const;
 
-            Storage& native();
-
-            const Storage& native() const;
+            // 現在世代の借用。再確保をまたぐ場合は値としてコピーする。
+            const Storage& native() const&;
+            const Storage& native() const&& = delete;
 
             auto map()
             requires mappable_storage<Storage, Customization>;
@@ -288,7 +296,7 @@ namespace AHO_NAMESPACE::resource {
         }
 
         template<typename Storage, typename Customization>
-        void GPUBufferBase<Storage, Customization>::replace(std::size_t capacity, bool preserve)
+        void GPUBufferBase<Storage, Customization>::replace(std::size_t capacity, std::span<const std::byte> contents)
         requires resizable_storage<Storage, Customization>
         {
             auto& old = resource();
@@ -300,15 +308,18 @@ namespace AHO_NAMESPACE::resource {
                 else
                     throw std::logic_error("Buffer has no storage to reallocate");
             }();
-            auto next = std::make_shared<Resource>(std::optional<Storage>(std::move(storage)), old.customization);
-            if (next->storage->get_device() != _state->device ||
-                next->storage->requested_size() < capacity)
+            if (storage.get_device() != _state->device || storage.requested_size() < capacity)
                 throw std::invalid_argument("CUSTOM reallocation requires sufficient storage on the same device");
-            if (preserve && _state->size)
-                next->mapping->write(old.mapping->read(_state->size), 0);
+            storage.backend().use_state()->require_idle();
+            auto next = std::make_shared<Resource>(std::optional<Storage>(std::move(storage)), old.customization);
+            if (!contents.empty())
+                next->mapping->write(contents, 0);
+
+            // 検証・マッピング・書き込みが全て成功してから公開し、最後に旧世代を手放す。
             _state->native = &*next->storage;
-            _state->typed_resource = std::move(next);
-            _state->resource = _state->typed_resource;
+            _state->resource = next;
+            _state->size = contents.size();
+            _state->typed_resource.swap(next);
         }
 
         template<typename Storage, typename Customization>
@@ -367,15 +378,7 @@ namespace AHO_NAMESPACE::resource {
         }
 
         template<typename Storage, typename Customization>
-        Storage& GPUBufferBase<Storage, Customization>::native() {
-            auto& r = resource();
-            if (!r.storage)
-                throw std::logic_error("Buffer has no storage");
-            return *r.storage;
-        }
-
-        template<typename Storage, typename Customization>
-        const Storage& GPUBufferBase<Storage, Customization>::native() const {
+        const Storage& GPUBufferBase<Storage, Customization>::native() const& {
             auto& r = resource();
             if (!r.storage)
                 throw std::logic_error("Buffer has no storage");
@@ -422,19 +425,19 @@ namespace AHO_NAMESPACE::resource {
         void GPUBufferBase<Storage, Customization>::reserve(std::size_t capacity)
         requires resizable_storage<Storage, Customization>
         {
-            (void)resource();
+            auto& current = resource();
             _state->require_idle();
             if (capacity <= this->capacity())
                 return;
-            replace(capacity, true);
+            if (size())
+                return replace(capacity, current.mapping->read(size(), 0));
+            replace(capacity, {});
         }
 
         template<typename Storage, typename Customization>
         void GPUBufferBase<Storage, Customization>::resize(std::size_t size)
         requires resizable_storage<Storage, Customization>
         {
-            resource();
-            _state->require_idle();
             reserve(size);
             _state->size = size;
         }
@@ -447,7 +450,7 @@ namespace AHO_NAMESPACE::resource {
             _state->require_idle();
             if (bytes.size() > capacity()) {
                 if constexpr (resizable_storage<Storage, Customization>)
-                    replace(bytes.size(), false);
+                    return replace(bytes.size(), bytes);
                 else
                     throw std::out_of_range("Fixed Buffer assignment exceeds capacity");
             }

@@ -38,9 +38,9 @@ namespace VSL_NAMESPACE::operation {
         }
     } // namespace
 
-    void validate_buffer_request(const impl::LogicalDeviceImpl* device, std::size_t size, MemoryType mem_type) {
-        if (!device || !device->device || !size || mem_type == MemoryType::NONE)
-            throw std::invalid_argument("Buffer requires a device, positive size and usage");
+    void BufferRecipe::Validate(const Request& request) {
+        if (!request.size || request.usage == MemoryType::NONE)
+            throw std::invalid_argument("Buffer requires positive size and usage");
     }
 
     void BufferRecipe::Initialize(impl::BufferImpl& value, impl::LogicalDeviceImpl& device) {

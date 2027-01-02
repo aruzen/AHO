@@ -9,7 +9,7 @@
 #include <stdexcept>
 #include "image_format.hpp"
 #include <VSL/operation/image_ops.hpp>
-#include <VSL/lifetime/direct.hpp>
+#include <VSL/lifetime/resource_placement.hpp>
 #include <VSL/vulkan/phase.hpp>
 #include <VSL/vulkan/command.hpp>
 #include <VSL/vulkan/commands/change_image_barrier.hpp>
@@ -29,15 +29,8 @@ VSL_NAMESPACE::ImageAccessor::MakeImage(VSL_NAMESPACE::ImageType type,
                                         std::uint32_t height,
                                         VSL_NAMESPACE::data_format::Format format,
                                         std::uint32_t count, SampleCount samples) {
-    if (!device.data_ || !width || !height || !count || format.type() == data_format::FormatTypes::UNDEFINED)
-        throw std::invalid_argument("Invalid image device/extent/format");
-    const auto sample_bits = static_cast<std::uint32_t>(samples);
-    if (!sample_bits || sample_bits > 64 || (sample_bits & (sample_bits - 1)))
-        throw std::invalid_argument("Invalid image sample count");
     const impl::ImageRequest request{.usage = type, .properties = prop, .layout = layout, .width = width, .height = height, .count = count, .format = static_cast<vk::Format>(format.type()), .samples = samples};
-    // 親Deviceを持つheaderと実体1つを1回の確保で作る。初期化の失敗は同じrecipeで回収する。
-    auto placed = lifetime::make_direct<impl::ImageImpl, operation::ImageRecipe>(impl::ResourceHeader{device.data_}, request);
-    return impl::ImageRef(*placed.value, std::move(placed.owner));
+    return lifetime::make_resource<operation::ImageRecipe>(std::move(device.data_), request);
 }
 
 void VSL_NAMESPACE::ImageAccessor::TransformLayout(VSL_NAMESPACE::CommandManager manager, impl::ImageRef data,

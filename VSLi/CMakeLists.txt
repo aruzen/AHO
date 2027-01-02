@@ -56,8 +56,13 @@ add_library(VSL STATIC
         VSL/src/private/VSL/operation/buffer_ops.hpp
         VSL/src/operation/submission_ops.cpp
         VSL/src/lifetime/resource_arena.cpp
+        VSL/src/lifetime/descriptor_lifetime.cpp
+        VSL/src/lifetime/wsi_retirement.cpp
+        VSL/src/private/VSL/lifetime/native_window.hpp
+        VSL/src/private/VSL/lifetime/wsi_retirement.hpp
+        VSL/src/private/VSL/lifetime/descriptor_placement.hpp
         VSL/src/private/VSL/lifetime/resource_arena.hpp
-        VSL/src/private/VSL/lifetime/buffer_placement.hpp
+        VSL/src/private/VSL/lifetime/resource_placement.hpp
         VSL/src/private/VSL/operation/submission_ops.hpp
         VSL/src/operation/image_ops.cpp
         VSL/src/operation/descriptor_ops.cpp
@@ -141,6 +146,7 @@ add_library(VSL STATIC
         VSL/include/VSL/vulkan/stages/shader_group.hpp
         VSL/include/VSL/vulkan/stages/rasterization.hpp
         VSL/include/VSL/vulkan/swapchain.hpp
+        VSL/include/VSL/lifetime/resource_ref.hpp
         VSL/include/VSL/vulkan/buffer_and_image_accessor.hpp
         VSL/include/VSL/vulkan/pipeline_layout.hpp
         VSL/include/VSL/vulkan/pv.hpp
@@ -188,13 +194,19 @@ target_include_directories(VSL PUBLIC
         "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 # 内部のoperation等は製品VSLのビルドだけで参照し、公開・インストールしない。
 target_include_directories(VSL PRIVATE "${VSL_HOME}/src/private")
-target_link_libraries(VSL PUBLIC Vulkan::Vulkan PRIVATE glfw spirv-cross-core)
+# Typed の公開ヘッダーから _pimpls.hpp を介して GLFW の型も参照する。
+target_link_libraries(VSL PUBLIC Vulkan::Vulkan glfw PRIVATE spirv-cross-core)
 
 if(APPLE)
     target_link_libraries(VSL PRIVATE "-framework Cocoa" "-framework OpenGL" "-framework IOKit")
 endif()
 
 set_target_properties(VSL PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+
+option(VSL_STATIC_LAYOUT "Generate target-specific CPU layouts for Typed arenas" OFF)
+if(VSL_STATIC_LAYOUT)
+    include(StaticLayout.cmake)
+endif()
 
 install(TARGETS VSL
         EXPORT VSLTargets
@@ -204,6 +216,7 @@ install(TARGETS VSL
 
 install(DIRECTORY "${VSL_HOME}/include/"
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+        PATTERN "typed_static_buffers.hpp" EXCLUDE
 )
 
 install(EXPORT VSLTargets

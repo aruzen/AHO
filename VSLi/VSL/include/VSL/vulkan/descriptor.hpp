@@ -14,6 +14,10 @@
 #include "image.hpp"
 #include "sampler.hpp"
 
+namespace VSL_NAMESPACE {
+    class ResourceUseGroup;
+}
+
 namespace VSL_NAMESPACE::graphic_resource {
     constexpr size_t MAX_POOL_SIZE = 200;
 
@@ -100,9 +104,11 @@ namespace VSL_NAMESPACE::graphic_resource {
         std::shared_ptr<impl::GraphicResourceImpl> data_;
 
         Pool get_pool();
+        std::shared_ptr<ResourceUseGroup> resource_use() const;
+        void require_complete() const;
 
         // ここらへんのTもいつかtypename ...Argsに置き換えたいかも
-        void update(VSL_NAMESPACE::BufferAccessor* buffer, size_t binding = 0, std::optional<Type> type = std::nullopt,
+        void update(const VSL_NAMESPACE::BufferAccessor* buffer, size_t binding = 0, std::optional<Type> type = std::nullopt,
                     size_t offset = 0, std::optional<size_t> size = std::nullopt);
 
         void update(VSL_NAMESPACE::ImageAccessor image, size_t binding = 0, std::optional<Type> type = std::nullopt);
@@ -136,7 +142,7 @@ void VSL_NAMESPACE::GraphicResource::update(T t, VSL_NAMESPACE::BufferAccessor::
 template<VSL_NAMESPACE::graphic_resource::can_convert_graphic_resource T>
 void VSL_NAMESPACE::GraphicResource::update(T t, size_t binding, std::optional<VSL_NAMESPACE::graphic_resource::Type> type, size_t offset, std::optional<size_t> size) {
     if constexpr (std::is_convertible_v<T*, VSL_NAMESPACE::BufferAccessor*>)
-        update((VSL_NAMESPACE::BufferAccessor*)&t, binding, type, offset, size);
+        update(static_cast<const VSL_NAMESPACE::BufferAccessor*>(&t), binding, type, offset, size);
     else if constexpr (std::is_convertible_v<T*, VSL_NAMESPACE::ImageAccessor*>)
         update(static_cast<VSL_NAMESPACE::ImageAccessor>(t), binding, type);
 }

@@ -16,6 +16,7 @@
 namespace VSL_NAMESPACE::lifetime {
     class ArenaBuilder;
     class PublishedArena;
+    struct DescriptorPlacement;
 
     // headerとLedgerの組。headerはLedgerより先に宣言し、全slotの破棄が終わるまで生存させる。
     class ResourceArena {
@@ -24,6 +25,7 @@ namespace VSL_NAMESPACE::lifetime {
         };
         friend class ArenaBuilder;
         friend class PublishedArena;
+        friend struct DescriptorPlacement;
 
         impl::ResourceHeader _header;
         Ledger _ledger;
@@ -36,6 +38,7 @@ namespace VSL_NAMESPACE::lifetime {
 
     // 未公開のarena。構築中の実体は外部から参照できない。破棄すると構築済みのslotを逆順に破棄する。
     class ArenaBuilder {
+        friend struct DescriptorPlacement;
         std::shared_ptr<ResourceArena> _arena;
 
         explicit ArenaBuilder(std::shared_ptr<ResourceArena> arena) noexcept : _arena(std::move(arena)) {}
@@ -54,7 +57,8 @@ namespace VSL_NAMESPACE::lifetime {
         // 全slotを構築済みなら確定し、参照できるarenaを返す。失敗時はbuilderを変更しない。
         std::expected<PublishedArena, LifetimeError> publish() &&;
 
-        const impl::ResourceHeader& header() const noexcept { return _arena->_header; }
+        const impl::ResourceHeader& header() const& noexcept { return _arena->_header; }
+        const impl::ResourceHeader& header() const&& = delete;
         std::size_t constructed() const noexcept { return _arena->_ledger.constructed(); }
     };
 
@@ -70,12 +74,23 @@ namespace VSL_NAMESPACE::lifetime {
 
         // headerへのaliasing参照。arena全体の所有を共有する。
         std::shared_ptr<impl::ResourceHeader> owner() const;
-        const impl::ResourceHeader& header() const noexcept { return _arena->_header; }
+        // shared_ptr を受け取る既存の facade へ、slot ごとの control block を作らずに渡す。
+        template<class T>
+        std::shared_ptr<T> share(SlotKey<T> key) const {
+            auto* value = find(key);
+            return value ? std::shared_ptr<T>(_arena, value) : nullptr;
+        }
+        // 借用は所有元の生存中だけ有効。所有を渡す場合はowner()を使う。
+        const impl::ResourceHeader& header() const& noexcept { return _arena->_header; }
+        const impl::ResourceHeader& header() const&& = delete;
         // 構築済みの型とoffsetが一致する場合だけ実体を返す。
         template<class T>
-        T* find(SlotKey<T> key) const noexcept;
+        T* find(SlotKey<T> key) const& noexcept;
+        template<class T>
+        T* find(SlotKey<T> key) const&& = delete;
         // planがarenaの計画と一致すれば、offsetで直接借用するBlockを返す。
-        std::expected<Block, LifetimeError> block(std::span<const storage::Slot> plan) const noexcept;
+        std::expected<Block, LifetimeError> block(std::span<const storage::Slot> plan) const& noexcept;
+        std::expected<Block, LifetimeError> block(std::span<const storage::Slot> plan) const&& = delete;
 
         explicit operator bool() const noexcept { return bool(_arena); }
     };
@@ -90,7 +105,7 @@ namespace VSL_NAMESPACE::lifetime {
     }
 
     template<class T>
-    T* PublishedArena::find(SlotKey<T> key) const noexcept {
+    T* PublishedArena::find(SlotKey<T> key) const& noexcept {
         return _arena ? _arena->_ledger.find(key) : nullptr;
     }
 } // namespace VSL_NAMESPACE::lifetime

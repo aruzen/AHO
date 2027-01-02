@@ -139,7 +139,10 @@ namespace {
         auto manager_commands = make_manager();
         {
             auto phase = manager_commands.start_phase<vsl::ComputePhase>();
+            const auto work = manager_commands.get_buffer().data_->recording_submission;
+            const auto legacy = work->resources.size();
             phase << command;
+            EXPECT_EQ(work->resources.size(), legacy);
             vk::MemoryBarrier barrier{.srcAccessMask = vk::AccessFlagBits::eShaderWrite, .dstAccessMask = vk::AccessFlagBits::eHostRead};
             auto native = manager_commands.get_buffer();
             native.data_->command_buffers[native.get_current_buffer_idx()].pipelineBarrier(

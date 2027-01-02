@@ -53,6 +53,21 @@ namespace VSL_NAMESPACE::graphic_resource {
 
         virtual void destroy(const Pool& pool) = 0;
 
+    protected:
+        // 初期書き込みまでを一単位とし、失敗時はこの呼び出しが追加した pool だけを外す。
+        class AllocationScope {
+            ManagerInterface& _manager;
+            size_t _count;
+            int _exceptions;
+
+        public:
+            explicit AllocationScope(ManagerInterface& manager);
+            AllocationScope(const AllocationScope&) = delete;
+            AllocationScope& operator=(const AllocationScope&) = delete;
+            ~AllocationScope();
+        };
+        virtual void rollback_pools(size_t count) noexcept;
+
     private:
         std::shared_ptr<impl::GraphicResourceManagerIdentity> _identity;
     };
@@ -85,6 +100,9 @@ namespace VSL_NAMESPACE::graphic_resource {
         std::tuple<std::vector<Pool>, std::vector<Resource>> allocate(std::vector<BindingLayout> layouts) override;
 
         void destroy(const Pool& pool) override;
+
+    private:
+        void rollback_pools(size_t count) noexcept override;
     };
 } // namespace VSL_NAMESPACE::graphic_resource
 
@@ -97,18 +115,14 @@ namespace VSL_NAMESPACE {
 template<VSL_NAMESPACE::graphic_resource::can_convert_graphic_resource T>
 std::tuple<std::vector<VSL_NAMESPACE::graphic_resource::Pool>, std::vector<VSL_NAMESPACE::graphic_resource::Resource>>
 VSL_NAMESPACE::graphic_resource::ManagerInterface::allocate(std::vector<BindingLayout> layouts, std::vector<T> buffers) {
-    auto [pools, resources] = allocate(std::move(layouts));
-
-    for (size_t i = 0; i < resources.size() && i < buffers.size(); i++) {
-        resources[i].update(buffers[i], (size_t)0);
-    }
-    return {pools, resources};
+    return allocate(std::move(layouts), std::move(buffers), {});
 }
 
 template<VSL_NAMESPACE::graphic_resource::can_convert_graphic_resource T>
 std::tuple<std::vector<VSL_NAMESPACE::graphic_resource::Pool>, std::vector<VSL_NAMESPACE::graphic_resource::Resource>>
 VSL_NAMESPACE::graphic_resource::ManagerInterface::allocate(std::vector<BindingLayout> layouts, std::vector<T> buffers,
                                                             std::vector<size_t> bindings) {
+    AllocationScope scope(*this);
     auto [pools, resources] = allocate(std::move(layouts));
 
     for (size_t i = 0; i < resources.size() && i < buffers.size(); i++) {
@@ -118,25 +132,21 @@ VSL_NAMESPACE::graphic_resource::ManagerInterface::allocate(std::vector<BindingL
             resources[i].update(buffers[i], 0);
     }
 
-    return {pools, resources};
+    return {std::move(pools), std::move(resources)};
 }
 
 template<VSL_NAMESPACE::graphic_resource::can_convert_graphic_resource T>
 std::tuple<VSL_NAMESPACE::graphic_resource::Pool, std::vector<VSL_NAMESPACE::graphic_resource::Resource>>
 VSL_NAMESPACE::graphic_resource::ManagerInterface::make(std::vector<BindingLayout> layouts, std::vector<T> buffers) {
-    auto [pool, resources] = make(layouts);
-
-    for (size_t i = 0; i < resources.size() && i < buffers.size(); i++) {
-        resources[i].update(buffers[i], (size_t)0);
-    }
-    return {pool, resources};
+    return make(std::move(layouts), std::move(buffers), {});
 }
 
 template<VSL_NAMESPACE::graphic_resource::can_convert_graphic_resource T>
 std::tuple<VSL_NAMESPACE::GraphicResourcePool, std::vector<VSL_NAMESPACE::GraphicResource>>
 VSL_NAMESPACE::graphic_resource::ManagerInterface::make(std::vector<BindingLayout> layouts, std::vector<T> buffers,
                                                         std::vector<size_t> bindings) {
-    auto [pool, resources] = make(layouts);
+    AllocationScope scope(*this);
+    auto [pool, resources] = make(std::move(layouts));
 
     for (size_t i = 0; i < resources.size() && i < buffers.size(); i++) {
         if (i < bindings.size())
@@ -145,7 +155,7 @@ VSL_NAMESPACE::graphic_resource::ManagerInterface::make(std::vector<BindingLayou
             resources[i].update(buffers[i], 0);
     }
 
-    return {pool, resources};
+    return {std::move(pool), std::move(resources)};
 }
 
 #endif //AHO_ALL_DESCRIPTOR_SET_MANAGER_H

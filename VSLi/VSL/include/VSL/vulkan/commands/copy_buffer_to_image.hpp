@@ -17,38 +17,42 @@
 
 namespace VSL_NAMESPACE::command {
     struct CopyBufferToImage : public Command {
-        CopyBufferToImage(ImageAccessor image, BufferAccessor* buffer, VSL_NAMESPACE::ImageLayout layout);
-        CopyBufferToImage(ImageAccessor image, BufferAccessor* buffer, ImageLayout layout, ImageRegion region, std::size_t offset = 0);
+        CopyBufferToImage(ImageAccessor image, const BufferAccessor* buffer, VSL_NAMESPACE::ImageLayout layout);
+        CopyBufferToImage(ImageAccessor image, const BufferAccessor* buffer, ImageLayout layout, ImageRegion region, std::size_t offset = 0);
 
         template<VSL_NAMESPACE::ImageType img_type, VSL_NAMESPACE::MemoryProperty img_mem_prop, VSL_NAMESPACE::ImageLayout layout_,
                  MemoryType mem_type, MemoryProperty buf_mem_prop, SharingMode share_mode>
-        CopyBufferToImage(Image<img_type, img_mem_prop, layout_>& image, Buffer<mem_type, buf_mem_prop, share_mode>& buffer);
+        CopyBufferToImage(Image<img_type, img_mem_prop, layout_>& image, const Buffer<mem_type, buf_mem_prop, share_mode>& buffer);
 
         VSL_NAMESPACE::ImageLayout layout;
         ImageAccessor image;
-        BufferAccessor* buffer;
         ImageRegion region;
         std::size_t offset = 0;
 
+        const impl::BufferRef& source() const& { return _source; }
+        const impl::BufferRef& source() const&& = delete;
         ImageCopyInfo description() const;
         void invoke(CommandPool pool, CommandBuffer buffer, CommandManager manager);
 
     private:
+        friend struct ImageUpload;
+        void record(CommandBuffer& buffer, const ImageCopyInfo& info) const;
         impl::BufferRef _source;
     };
 
     struct CopyBufferToArrayImage : public Command {
-        CopyBufferToArrayImage(ImageAccessor image, BufferAccessor* buffer, VSL_NAMESPACE::ImageLayout layout, std::uint32_t target_idx);
+        CopyBufferToArrayImage(ImageAccessor image, const BufferAccessor* buffer, VSL_NAMESPACE::ImageLayout layout, std::uint32_t target_idx);
 
         template<VSL_NAMESPACE::ImageType img_type, VSL_NAMESPACE::MemoryProperty img_mem_prop, VSL_NAMESPACE::ImageLayout layout_,
                  MemoryType mem_type, MemoryProperty buf_mem_prop, SharingMode share_mode>
-        CopyBufferToArrayImage(Image<img_type, img_mem_prop, layout_>& image, Buffer<mem_type, buf_mem_prop, share_mode>& buffer, std::uint32_t target_idx);
+        CopyBufferToArrayImage(Image<img_type, img_mem_prop, layout_>& image, const Buffer<mem_type, buf_mem_prop, share_mode>& buffer, std::uint32_t target_idx);
 
         VSL_NAMESPACE::ImageLayout layout;
         ImageAccessor image;
-        BufferAccessor* buffer{};
         std::uint32_t target_idx{};
 
+        const impl::BufferRef& source() const& { return _source; }
+        const impl::BufferRef& source() const&& = delete;
         void invoke(CommandPool pool, CommandBuffer buffer, CommandManager manager);
 
     private:
@@ -57,12 +61,12 @@ namespace VSL_NAMESPACE::command {
 
     template<VSL_NAMESPACE::ImageType img_type, VSL_NAMESPACE::MemoryProperty img_mem_prop, VSL_NAMESPACE::ImageLayout layout_,
              MemoryType mem_type, MemoryProperty buf_mem_prop, SharingMode share_mode>
-    CopyBufferToImage::CopyBufferToImage(Image<img_type, img_mem_prop, layout_>& image, Buffer<mem_type, buf_mem_prop, share_mode>& buffer)
+    CopyBufferToImage::CopyBufferToImage(Image<img_type, img_mem_prop, layout_>& image, const Buffer<mem_type, buf_mem_prop, share_mode>& buffer)
         : CopyBufferToImage(image, &buffer, layout_) {}
 
     template<VSL_NAMESPACE::ImageType img_type, VSL_NAMESPACE::MemoryProperty img_mem_prop, VSL_NAMESPACE::ImageLayout layout_,
              MemoryType mem_type, MemoryProperty buf_mem_prop, SharingMode share_mode>
-    CopyBufferToArrayImage::CopyBufferToArrayImage(Image<img_type, img_mem_prop, layout_>& image, Buffer<mem_type, buf_mem_prop, share_mode>& buffer, std::uint32_t target_idx)
+    CopyBufferToArrayImage::CopyBufferToArrayImage(Image<img_type, img_mem_prop, layout_>& image, const Buffer<mem_type, buf_mem_prop, share_mode>& buffer, std::uint32_t target_idx)
         : CopyBufferToArrayImage(image, &buffer, layout_, target_idx) {}
 } // namespace VSL_NAMESPACE::command
 

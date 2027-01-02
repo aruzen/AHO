@@ -153,7 +153,7 @@
     <ClInclude Include="VSL\src\private\VSL\operation\pipeline_ops.hpp" />
     <ClInclude Include="VSL\src\private\VSL\operation\sync_ops.hpp" />
     <ClInclude Include="VSL\src\private\VSL\lifetime\resource_arena.hpp" />
-    <ClInclude Include="VSL\src\private\VSL\lifetime\buffer_placement.hpp" />
+    <ClInclude Include="VSL\src\private\VSL\lifetime\resource_placement.hpp" />
     <ClInclude Include="VSL\src\vulkan\submission.hpp" />
     <ClInclude Include="VSL\src\private\VSL\operation\image_ops.hpp" />
     <ClInclude Include="VSL\include\VSL\concepts.hpp" />
@@ -190,6 +190,7 @@
     <ClInclude Include="VSL\include\VSL\utils\vsl_array.hpp" />
     <ClInclude Include="VSL\include\VSL\vsl.hpp" />
     <ClInclude Include="VSL\include\VSL\vulkan\buffer.hpp" />
+    <ClInclude Include="VSL\include\VSL\lifetime\resource_ref.hpp" />
     <ClInclude Include="VSL\include\VSL\vulkan\buffer_and_image_accessor.hpp" />
     <ClInclude Include="VSL\include\VSL\vulkan\command.hpp" />
     <ClInclude Include="VSL\include\VSL\vulkan\resource_use.hpp" />
@@ -264,6 +265,8 @@
     <ClCompile Include="VSL\src\operation\pipeline_ops.cpp" />
     <ClCompile Include="VSL\src\operation\sync_ops.cpp" />
     <ClCompile Include="VSL\src\lifetime\resource_arena.cpp" />
+    <ClCompile Include="VSL\src\lifetime\descriptor_lifetime.cpp" />
+    <ClInclude Include="VSL\src\private\VSL\lifetime\descriptor_placement.hpp" />
     <ClCompile Include="VSL\src\vulkan\submission.cpp" />
     <ClCompile Include="VSL\src\operation\image_ops.cpp" />
     <ClCompile Include="VSL\src\vulkan\command.cpp" />

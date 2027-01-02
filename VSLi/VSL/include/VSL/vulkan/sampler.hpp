@@ -5,7 +5,8 @@
 #ifndef AHO_ALL_SAMPLER_H
 #define AHO_ALL_SAMPLER_H
 
-#include "image.hpp"
+#include "../lifetime/resource_ref.hpp"
+#include "device.hpp"
 
 namespace VSL_NAMESPACE {
     enum class SamplingMode {

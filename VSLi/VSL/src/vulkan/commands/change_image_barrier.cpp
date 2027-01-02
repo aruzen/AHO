@@ -2,6 +2,7 @@
 
 #include <VSL/vulkan/commands/change_image_barrier.hpp>
 #include "../image_format.hpp"
+#include "../submission.hpp"
 #include <array>
 #include <utility>
 
@@ -147,6 +148,6 @@ void VSL_NAMESPACE::command::ChangeImageBarrier::invoke(VSL_NAMESPACE::CommandPo
         throw std::invalid_argument("unsupported layout transition!");
     }
 
-    buffer.retain(image.data_.owner());
+    impl::retain_until_completion(buffer, image.data_.owner());
     buffer.data_->command_buffers.at(buffer.get_current_buffer_idx()).pipelineBarrier(source_stage, destination_stage, {}, nullptr, nullptr, barrier);
 }

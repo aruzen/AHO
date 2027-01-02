@@ -1,16 +1,32 @@
 #include "support/vulkan_fixture.hpp"
 #include "../../src/vulkan/submission.hpp"
-#include <VSL/lifetime/buffer_placement.hpp>
+#include <VSL/lifetime/resource_placement.hpp>
+#include <VSL/operation/buffer_ops.hpp>
 #include <VSL/storage/layout.hpp>
 #include <VSL/vulkan/commands/copy_buffer.hpp>
 
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <utility>
 
 namespace {
     namespace lifetime = vsl::lifetime;
     namespace storage = vsl::storage;
+
+    template<class Arena>
+    concept BorrowBlock = requires(Arena&& arena, std::span<const storage::Slot> plan) { std::forward<Arena>(arena).block(plan); };
+    template<class Arena>
+    concept BorrowBuffer = requires(Arena&& arena, lifetime::SlotKey<vsl::impl::BufferImpl> key) { std::forward<Arena>(arena).find(key); };
+    template<class Arena>
+    concept BorrowHeader = requires(Arena&& arena) { std::forward<Arena>(arena).header(); };
+    template<class T>
+    concept ExportBuffer = requires(const lifetime::PublishedArena& arena, T& value) { lifetime::resource_ref<vsl::impl::BufferRef>(arena, value); };
+
+    static_assert(BorrowBlock<const lifetime::PublishedArena&> && !BorrowBlock<lifetime::PublishedArena>);
+    static_assert(BorrowBuffer<const lifetime::PublishedArena&> && !BorrowBuffer<lifetime::PublishedArena>);
+    static_assert(!BorrowHeader<lifetime::ArenaBuilder> && !BorrowHeader<lifetime::PublishedArena>);
+    static_assert(ExportBuffer<lifetime::SlotKey<vsl::impl::BufferImpl>> && !ExportBuffer<vsl::impl::BufferImpl>);
 
     class BufferArenaVulkanIntegrationTest : public vsl_test::VulkanIntegrationTest {
         bool validate_vulkan() const override;
@@ -50,8 +66,8 @@ namespace {
         auto builder = lifetime::ArenaBuilder::Create(device.data_, result.slots);
         if (!builder)
             throw std::logic_error("Buffer arena reservation failed");
-        const auto first = lifetime::emplace_buffer(*builder, 0, REQUEST);
-        const auto second = lifetime::emplace_buffer(*builder, 1, REQUEST);
+        const auto first = lifetime::emplace_resource<vsl::operation::BufferRecipe>(*builder, 0, REQUEST);
+        const auto second = lifetime::emplace_resource<vsl::operation::BufferRecipe>(*builder, 1, REQUEST);
         if (!first || !second)
             throw std::logic_error("Buffer arena construction failed");
         auto published = std::move(*builder).publish();
@@ -74,8 +90,8 @@ namespace {
 
     TEST_F(BufferArenaVulkanIntegrationTest, SlotsOfOnePlanAreDistinctBuffersSharingOneOwner) {
         auto buffers = make_two_buffers(device);
-        const auto first = lifetime::buffer_ref(buffers.arena, *buffers.first);
-        const auto second = lifetime::buffer_ref(buffers.arena, *buffers.second);
+        const auto first = lifetime::resource_ref<vsl::impl::BufferRef>(buffers.arena, *buffers.first);
+        const auto second = lifetime::resource_ref<vsl::impl::BufferRef>(buffers.arena, *buffers.second);
         ASSERT_TRUE(first && second);
         EXPECT_NE(first.get(), second.get());
         EXPECT_NE(first->buffer, second->buffer);
@@ -86,7 +102,7 @@ namespace {
         EXPECT_EQ(accessor.get_device().data_, device.data_);
         EXPECT_EQ(accessor.requested_size(), REQUEST.size);
         // 空のarenaでは解決しない。
-        EXPECT_FALSE(lifetime::buffer_ref(lifetime::PublishedArena{}, *buffers.first));
+        EXPECT_FALSE(lifetime::resource_ref<vsl::impl::BufferRef>(lifetime::PublishedArena{}, *buffers.first));
     }
 
     TEST_F(BufferArenaVulkanIntegrationTest, StaticBlockBorrowsTheSameEntitiesAsTheDynamicKeys) {
@@ -95,20 +111,40 @@ namespace {
         ASSERT_TRUE(block);
         auto& first = block->at<vsl::impl::BufferImpl>(buffers.slots[0].offset);
         auto& second = block->at<vsl::impl::BufferImpl>(buffers.slots[1].offset);
-        EXPECT_EQ(&first, lifetime::buffer_ref(buffers.arena, *buffers.first).get());
-        EXPECT_EQ(&second, lifetime::buffer_ref(buffers.arena, *buffers.second).get());
-        EXPECT_EQ(lifetime::buffer_ref(buffers.arena, first).owner(), buffers.arena.owner());
+        EXPECT_EQ(&first, lifetime::resource_ref<vsl::impl::BufferRef>(buffers.arena, *buffers.first).get());
+        EXPECT_EQ(&second, lifetime::resource_ref<vsl::impl::BufferRef>(buffers.arena, *buffers.second).get());
 
         auto other = buffers.slots;
         other[1].offset += other[1].alignment;
         EXPECT_EQ(buffers.arena.block(other).error(), lifetime::LifetimeError::PLAN_MISMATCH);
     }
 
+    TEST_F(BufferArenaVulkanIntegrationTest, ExportedReferenceAlwaysOwnsTheArenaItResolvesFrom) {
+        auto left = make_two_buffers(device);
+        auto right = make_two_buffers(device);
+        auto* expected = right.arena.find(*right.first);
+        const std::weak_ptr<vsl::impl::ResourceHeader> owner = right.arena.owner();
+        // 同じ計画のkeyは使い回せるが、実体と所有は必ず取得先のarenaに揃う。
+        auto ref = lifetime::resource_ref<vsl::impl::BufferRef>(std::exchange(right.arena, {}), *left.first);
+        EXPECT_EQ(ref.get(), expected);
+        EXPECT_EQ(ref.owner(), owner.lock());
+        EXPECT_NE(ref.owner(), left.arena.owner());
+        ref = {};
+        EXPECT_TRUE(owner.expired());
+    }
+
+    TEST_F(BufferArenaVulkanIntegrationTest, InvalidPlanIsRejectedBeforeAllocatingItsRegion) {
+        constexpr std::array plan{storage::Slot{1, SIZE_MAX - 1, 8}};
+        const auto result = lifetime::ArenaBuilder::Create(device.data_, plan);
+        ASSERT_FALSE(result);
+        EXPECT_EQ(result.error(), storage::LayoutError::MISALIGNED_OFFSET);
+    }
+
     TEST_F(BufferArenaVulkanIntegrationTest, CopiesAcrossPlacementsRetainTheArenaOnce) {
         auto manager = make_manager();
         auto buffers = make_two_buffers(device);
-        vsl::BufferAccessor slot_a(lifetime::buffer_ref(buffers.arena, *buffers.first));
-        vsl::BufferAccessor slot_b(lifetime::buffer_ref(buffers.arena, *buffers.second));
+        vsl::BufferAccessor slot_a(lifetime::resource_ref<vsl::impl::BufferRef>(buffers.arena, *buffers.first));
+        vsl::BufferAccessor slot_b(lifetime::resource_ref<vsl::impl::BufferRef>(buffers.arena, *buffers.second));
         Native source(device, 4), destination(device, 4);
         write_bytes(source, {std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}});
         write_bytes(destination, {});
@@ -140,8 +176,8 @@ namespace {
             {
                 auto buffers = make_two_buffers(device);
                 owner = buffers.arena.owner();
-                vsl::BufferAccessor slot_a(lifetime::buffer_ref(buffers.arena, *buffers.first));
-                vsl::BufferAccessor slot_b(lifetime::buffer_ref(buffers.arena, *buffers.second));
+                vsl::BufferAccessor slot_a(lifetime::resource_ref<vsl::impl::BufferRef>(buffers.arena, *buffers.first));
+                vsl::BufferAccessor slot_b(lifetime::resource_ref<vsl::impl::BufferRef>(buffers.arena, *buffers.second));
                 phase << vsl::command::CopyBuffer(&slot_a, &slot_b, 4);
             }
             // arenaとAccessorを手放しても、記録中のWorkが保持する。
@@ -162,8 +198,8 @@ namespace {
         {
             auto buffers = make_two_buffers(device);
             owner = buffers.arena.owner();
-            vsl::BufferAccessor slot_a(lifetime::buffer_ref(buffers.arena, *buffers.first));
-            vsl::BufferAccessor slot_b(lifetime::buffer_ref(buffers.arena, *buffers.second));
+            vsl::BufferAccessor slot_a(lifetime::resource_ref<vsl::impl::BufferRef>(buffers.arena, *buffers.first));
+            vsl::BufferAccessor slot_b(lifetime::resource_ref<vsl::impl::BufferRef>(buffers.arena, *buffers.second));
             phase << vsl::command::CopyBuffer(&slot_a, &slot_b, 4);
         }
         ASSERT_FALSE(owner.expired());
@@ -175,21 +211,21 @@ namespace {
         const auto slots = two_buffer_plan();
         auto builder = lifetime::ArenaBuilder::Create(device.data_, slots);
         ASSERT_TRUE(builder);
-        ASSERT_TRUE(lifetime::emplace_buffer(*builder, 0, REQUEST));
+        ASSERT_TRUE(lifetime::emplace_resource<vsl::operation::BufferRecipe>(*builder, 0, REQUEST));
         // 不正な要求は構築前に拒否し、構築済みのslotは残る。
-        EXPECT_THROW(lifetime::emplace_buffer(*builder, 1, {.size = 0, .usage = REQUEST.usage}), std::invalid_argument);
+        EXPECT_THROW(lifetime::emplace_resource<vsl::operation::BufferRecipe>(*builder, 1, {.size = 0, .usage = REQUEST.usage}), std::invalid_argument);
         EXPECT_EQ(builder->constructed(), 1u);
-        EXPECT_EQ(lifetime::emplace_buffer(*builder, 0, REQUEST).error(), lifetime::LifetimeError::ALREADY_CONSTRUCTED);
+        EXPECT_EQ(lifetime::emplace_resource<vsl::operation::BufferRecipe>(*builder, 0, REQUEST).error(), lifetime::LifetimeError::ALREADY_CONSTRUCTED);
         EXPECT_EQ(std::move(*builder).publish().error(), lifetime::LifetimeError::INCOMPLETE);
         // 巻き戻すと同じ領域へ最初から構築できる。
         ASSERT_TRUE(builder->rollback());
         EXPECT_EQ(builder->constructed(), 0u);
-        ASSERT_TRUE(lifetime::emplace_buffer(*builder, 0, REQUEST));
-        const auto second = lifetime::emplace_buffer(*builder, 1, REQUEST);
+        ASSERT_TRUE(lifetime::emplace_resource<vsl::operation::BufferRecipe>(*builder, 0, REQUEST));
+        const auto second = lifetime::emplace_resource<vsl::operation::BufferRecipe>(*builder, 1, REQUEST);
         ASSERT_TRUE(second);
         auto arena = std::move(*builder).publish();
         ASSERT_TRUE(arena);
-        EXPECT_TRUE(lifetime::buffer_ref(*arena, *second));
+        EXPECT_TRUE(lifetime::resource_ref<vsl::impl::BufferRef>(*arena, *second));
     }
 
     TEST_F(BufferArenaVulkanIntegrationTest, ArenaRequiresADevice) {
@@ -199,7 +235,7 @@ namespace {
 
     TEST_F(BufferArenaVulkanIntegrationTest, PlacedBuffersRequireAnOwnerWithADevice) {
         auto buffers = make_two_buffers(device);
-        const auto placed = lifetime::buffer_ref(buffers.arena, *buffers.first);
+        const auto placed = lifetime::resource_ref<vsl::impl::BufferRef>(buffers.arena, *buffers.first);
         EXPECT_NO_THROW((Native(placed)));
         // 実体とhandleが有効でも、ownerがなければDeviceを解決できないため拒否する。
         EXPECT_THROW((Native(vsl::impl::BufferRef(*placed, {}))), std::invalid_argument);

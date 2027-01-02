@@ -1,5 +1,6 @@
 #include <VSL/define.hpp>
 #include <VSL/window.hpp>
+#include <VSL/lifetime/native_window.hpp>
 #include <algorithm>
 #include <chrono>
 
@@ -9,18 +10,19 @@
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 
-#ifndef _MSC_VER
-#include <unistd.h>
-#else
-#endif
-
 #include <VSL/window_plugin.hpp>
-#include <VSL/vulkan/surface.hpp>
-
-std::vector<std::shared_ptr<VSL_NAMESPACE::PureWindow::WindowData>> VSL_NAMESPACE::PureWindow::WINDOWS;
-bool VSL_NAMESPACE::PureWindow::INITED = false;
 
 namespace {
+    // GLFW の所有スレッドだけがこの一覧を読み書きする。最後の Surface が別スレッドで消えても
+    // weak_ptr が期限切れになるだけで、そのスレッドから GLFW を呼ぶ必要はない。
+    struct WindowRecord {
+        GLFWwindow* handle;
+        std::weak_ptr<VSL_NAMESPACE::impl::NativeWindow> lifetime;
+    };
+    std::vector<WindowRecord> NATIVE_WINDOWS;
+    thread_local bool GLFW_OWNER = false;
+    thread_local unsigned CALLBACK_DEPTH = 0;
+
     [[noreturn]] void throw_glfw_error(const char* operation) {
         const char* description = nullptr;
         const int error = glfwGetError(&description);
@@ -30,35 +32,72 @@ namespace {
     }
 } // namespace
 
+std::vector<std::shared_ptr<VSL_NAMESPACE::PureWindow::WindowData>> VSL_NAMESPACE::PureWindow::WINDOWS;
+
+VSL_NAMESPACE::impl::WindowCallbackScope::WindowCallbackScope() noexcept {
+    ++CALLBACK_DEPTH;
+}
+
+VSL_NAMESPACE::impl::WindowCallbackScope::~WindowCallbackScope() {
+    --CALLBACK_DEPTH;
+}
+
+VSL_NAMESPACE::impl::NativeWindow::~NativeWindow() {
+    if (closed)
+        PureWindow::CollectClosedWindows();
+}
+
+std::size_t VSL_NAMESPACE::PureWindow::CollectClosedWindows() noexcept {
+    if (!GLFW_OWNER || CALLBACK_DEPTH)
+        return 0;
+    // 通常のフレームでは全ての native Window が開いているため、弱参照を走査しない。
+    if (!NATIVE_WINDOWS.empty() && NATIVE_WINDOWS.size() == WINDOWS.size())
+        return 0;
+    const auto removed = std::erase_if(NATIVE_WINDOWS, [](const WindowRecord& record) {
+        if (!record.lifetime.expired())
+            return false;
+        glfwDestroyWindow(record.handle);
+        return true;
+    });
+    if (NATIVE_WINDOWS.empty()) {
+        GLFW_OWNER = false;
+        glfwTerminate();
+    }
+    return removed;
+}
+
 VSL_NAMESPACE::PureWindow::PureWindow(std::string name, int width, int height) {
     data_ = std::make_shared<WindowData>();
     data_->height = height;
     data_->width = width;
     data_->name = std::move(name);
 
-    if (!INITED) {
+    data_->native = std::make_shared<impl::NativeWindow>();
+    if (!GLFW_OWNER) {
         if (glfwInit() != GLFW_TRUE)
             throw_glfw_error("Failed to initialize GLFW");
-        INITED = true;
+        GLFW_OWNER = true;
     }
     try {
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
         glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
-        data_->window_handle = glfwCreateWindow(width, height, data_->name.c_str(), nullptr, nullptr);
-        if (!data_->window_handle)
+        auto& handle = data_->native->handle;
+        handle = glfwCreateWindow(width, height, data_->name.c_str(), nullptr, nullptr);
+        if (!handle)
             throw_glfw_error("Failed to create GLFW window");
+        data_->window_handle = handle;
+        NATIVE_WINDOWS.push_back({handle, data_->native});
         WINDOWS.push_back(data_);
     } catch (...) {
         if (data_->window_handle) {
-            glfwDestroyWindow(static_cast<GLFWwindow*>(data_->window_handle));
-            data_->window_handle = nullptr;
+            if (!NATIVE_WINDOWS.empty() && NATIVE_WINDOWS.back().handle == data_->window_handle)
+                NATIVE_WINDOWS.pop_back();
+            glfwDestroyWindow(data_->native->handle);
         }
-        if (WINDOWS.empty()) {
-            glfwTerminate();
-            INITED = false;
-        }
+        CollectClosedWindows();
         throw;
     }
+    CollectClosedWindows();
 }
 
 VSL_NAMESPACE::PureWindow::PureWindow(std::shared_ptr<WindowData> data_) : data_(data_) {}
@@ -82,11 +121,13 @@ bool VSL_NAMESPACE::PureWindow::Update() {
                 s = false;
         }
     }
+    CollectClosedWindows();
     return s;
 }
 
 bool VSL_NAMESPACE::PureWindow::NoCheckUpdate() {
     glfwPollEvents();
+    CollectClosedWindows();
     return true;
 }
 
@@ -121,10 +162,12 @@ bool VSL_NAMESPACE::PureWindow::resize(int width, int height) {
         return false;
     auto* native = static_cast<GLFWwindow*>(data->window_handle);
     glfwSetWindowSize(native, width, height);
+    CollectClosedWindows();
     // Wait for the window manager before callers rebuild framebuffer resources.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (data->window_handle == native) {
         glfwPollEvents();
+        CollectClosedWindows();
         if (data->window_handle != native)
             return false;
         int actual_width, actual_height;
@@ -134,6 +177,7 @@ bool VSL_NAMESPACE::PureWindow::resize(int width, int height) {
         if (std::chrono::steady_clock::now() >= deadline)
             return false;
         glfwWaitEventsTimeout(0.01);
+        CollectClosedWindows();
     }
     return false;
 }
@@ -141,19 +185,16 @@ bool VSL_NAMESPACE::PureWindow::resize(int width, int height) {
 void VSL_NAMESPACE::PureWindow::WindowData::destroy() {
     if (!window_handle)
         return;
-    for (auto i = WINDOWS.begin(); i != WINDOWS.end(); i++)
-        if (i->get() == this) {
-            WINDOWS.erase(i);
-            break;
-        }
-    glfwDestroyWindow((GLFWwindow*)window_handle);
-
+    auto retiring = std::move(native);
     window_handle = nullptr;
-
-    if (WINDOWS.size() == 0) {
-        glfwTerminate();
-        INITED = false;
-    }
+    if (retiring)
+        retiring->closed = true;
+    // 登録を先に外し、非表示に伴うイベントやプラグインの破棄から再入しても閉じた状態を見せる。
+    auto callbacks = std::exchange(update, {});
+    auto registered = std::exchange(plugins, {});
+    std::erase_if(WINDOWS, [this](const auto& entry) { return entry.get() == this; });
+    if (retiring)
+        glfwHideWindow(retiring->handle);
 }
 
 VSL_NAMESPACE::Window::Window(std::string name, int width, int height) : PureWindow(name, width, height) {

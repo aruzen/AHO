@@ -2,6 +2,7 @@
 #include "support/window_fixture.hpp"
 #include "../../src/vulkan/submission.hpp"
 #include <VSL/lifetime/direct.hpp>
+#include <VSL/lifetime/wsi_retirement.hpp>
 #include <VSL/operation/sync_ops.hpp>
 #include <VSL/vulkan/commands/image_readback.hpp>
 #include <array>
@@ -174,6 +175,167 @@ namespace {
         EXPECT_TRUE(original.wait(0));
         EXPECT_TRUE(second.completion().wait());
     }
+    TEST_F(PhaseCompletionVulkanIntegrationTest, SemaphoreDestroyRejectsEveryRecordingUntilTheLastCancel) {
+        auto first = make_manager().independent(1);
+        auto second = first.independent(1);
+        VSL_NAMESPACE::SynchroManager sync(device);
+        auto semaphore = sync.create_semaphore("shared");
+        auto alias = semaphore;
+        VSL_NAMESPACE::ComputePhase producer(first, std::nullopt, semaphore);
+        VSL_NAMESPACE::ComputePhase consumer(second, semaphore);
+        EXPECT_THROW(alias.destroy(), std::logic_error);
+        consumer.cancel();
+        EXPECT_THROW(sync.destroy_semaphore("shared"), std::logic_error);
+        EXPECT_TRUE(sync.get_semaphore("shared"));
+        EXPECT_EQ(semaphore.size(), 1u);
+        producer.cancel();
+        EXPECT_TRUE(sync.destroy_semaphore("shared"));
+        EXPECT_EQ(alias.size(), 0u);
+    }
+
+    TEST_F(PhaseCompletionVulkanIntegrationTest, FailedSetupReleasesEarlierReservationsAndSubmitUsesTheOriginalSignal) {
+        auto manager = make_manager().independent(1);
+        VSL_NAMESPACE::SynchroManager sync(device);
+        auto original = sync.create_semaphore("original");
+        auto destroyed = sync.create_semaphore("destroyed");
+        destroyed.destroy();
+        EXPECT_THROW((VSL_NAMESPACE::ComputePhase(manager, original, destroyed)), std::logic_error);
+        EXPECT_NO_THROW(original.destroy());
+
+        original = sync.create_semaphore("original");
+        auto other = sync.create_semaphore("other");
+        VSL_NAMESPACE::ComputePhase phase(manager, std::nullopt, original);
+        phase.calculation_finish = other;
+        EXPECT_NO_THROW(other.destroy());
+        EXPECT_THROW(original.destroy(), std::logic_error);
+        ASSERT_EQ(phase.submit(), VSL_NAMESPACE::ComputePhase::SubmitResult::SUCCESS);
+        EXPECT_THROW(original.destroy(), std::logic_error);
+        ASSERT_TRUE(phase.completion().wait());
+        EXPECT_NO_THROW(original.destroy());
+    }
+
+    TEST_F(PhaseCompletionVulkanIntegrationTest, SemaphoreReservationFollowsTheSubmissionOutcome) {
+        VSL_NAMESPACE::SynchroManager sync(device);
+        for (const auto use : {Use::IN_FLIGHT, Use::UNKNOWN, Use::NOT_SUBMITTED, Use::LOST}) {
+            SCOPED_TRACE(static_cast<int>(use));
+            auto signal = sync.create_semaphore("signal");
+            auto work = VSL_NAMESPACE::impl::make_submission_work(device.data_);
+            work->signal_semaphore.reserve(signal.data_);
+            VSL_NAMESPACE::impl::save_submit_result(*work, use);
+            VSL_NAMESPACE::impl::release_completion_resources(*work);
+            if (use == Use::IN_FLIGHT || use == Use::UNKNOWN) {
+                // 未確定の Work が移動しても、元の Work の破棄で予約を外さない。
+                auto adopted = std::make_shared<VSL_NAMESPACE::impl::SubmissionWork>(std::move(*work));
+                work = std::move(adopted);
+                EXPECT_THROW(signal.destroy(), std::logic_error);
+                EXPECT_EQ(signal.size(), 1u);
+                VSL_NAMESPACE::impl::save_submit_result(*work, Use::LOST);
+                VSL_NAMESPACE::impl::release_completion_resources(*work);
+            }
+            EXPECT_NO_THROW(signal.destroy());
+            EXPECT_EQ(signal.size(), 0u);
+        }
+    }
+
+    TEST_F(PhaseCompletionVulkanIntegrationTest, SubmitResultDecidesTheStatusAndReleaseOfCompletionResources) {
+        const auto native = device.data_->device;
+        struct Outcome {
+            vk::Result submit;
+            Use use;
+            Status status;
+            bool released;
+        };
+        int released = 0;
+        for (const auto& outcome : std::array{Outcome{vk::Result::eErrorOutOfHostMemory, Use::NOT_SUBMITTED, Status::CANCELLED, true},
+                                              Outcome{vk::Result::eErrorOutOfDeviceMemory, Use::NOT_SUBMITTED, Status::CANCELLED, true},
+                                              Outcome{vk::Result::eErrorDeviceLost, Use::LOST, Status::CANCELLED, true},
+                                              Outcome{vk::Result::eErrorUnknown, Use::UNKNOWN, Status::SUBMITTED, false},
+                                              Outcome{vk::Result::eSuccess, Use::IN_FLIGHT, Status::SUBMITTED, false}}) {
+            SCOPED_TRACE(vk::to_string(outcome.submit));
+            released = 0;
+            auto work = VSL_NAMESPACE::impl::make_submission_work(device.data_);
+            // 破棄時の確認が停止しないよう、投入済みはsignal済み、成否不明は未signalの実fenceにする。
+            const auto flags = outcome.use == Use::IN_FLIGHT ? vk::FenceCreateFlags(vk::FenceCreateFlagBits::eSignaled) : vk::FenceCreateFlags{};
+            work->owned_fence = std::make_shared<vk::UniqueFence>(native.createFenceUnique(vk::FenceCreateInfo{.flags = flags}));
+            work->fence = **work->owned_fence;
+            work->completion_resources.emplace_back(new int(0), [&released](int* value) {
+                delete value;
+                ++released;
+            });
+            const auto use = VSL_NAMESPACE::impl::submitted_use(outcome.submit);
+            EXPECT_EQ(use, outcome.use);
+            VSL_NAMESPACE::impl::save_submit_result(*work, use);
+            VSL_NAMESPACE::impl::release_completion_resources(*work);
+            EXPECT_EQ(work->use, outcome.use);
+            EXPECT_EQ(work->result->status, outcome.status);
+            EXPECT_EQ(released, outcome.released ? 1 : 0);
+            EXPECT_EQ(work->completion_resources.empty(), outcome.released);
+            // 使用中のWorkは破棄時に終了を確定してから、一度だけ回収する。
+            work.reset();
+            EXPECT_EQ(released, 1);
+        }
+    }
+
+    TEST_F(PhaseCompletionVulkanIntegrationTest, FailedDeviceIdleKeepsUnsettledWorkUntilItsEndIsSettledOnce) {
+        const auto native = device.data_->device;
+        // 保持の回収を数える。Workより長く生存させる。
+        int released = 0;
+        const auto make_work = [&](vk::Result submit, vk::FenceCreateFlags flags) {
+            auto work = VSL_NAMESPACE::impl::make_submission_work(device.data_);
+            work->owned_fence = std::make_shared<vk::UniqueFence>(native.createFenceUnique(vk::FenceCreateInfo{.flags = flags}));
+            work->fence = **work->owned_fence;
+            work->completion_resources.emplace_back(new int(0), [&released](int* value) {
+                delete value;
+                ++released;
+            });
+            VSL_NAMESPACE::impl::save_submit_result(*work, VSL_NAMESPACE::impl::submitted_use(submit));
+            return work;
+        };
+        // 投入済みはsignal済みのfence、成否不明は投入されなかった未signalのfenceにする。
+        auto in_flight = make_work(vk::Result::eSuccess, vk::FenceCreateFlagBits::eSignaled);
+        auto unknown = make_work(vk::Result::eErrorUnknown, {});
+        const auto add_both = [&](VSL_NAMESPACE::impl::SubmissionSnapshot& snapshot) {
+            snapshot.add(in_flight);
+            snapshot.add(unknown);
+        };
+        {
+            VSL_NAMESPACE::impl::SubmissionSnapshot failed;
+            add_both(failed);
+            failed.settle_device_idle(vk::Result::eErrorOutOfHostMemory);
+            EXPECT_THROW(failed.require_unused("Submission is still in use"), std::logic_error);
+        }
+        // idleの失敗では使用の終了を確定せず、状態と保持を残す。
+        EXPECT_EQ(in_flight->use, Use::IN_FLIGHT);
+        EXPECT_EQ(unknown->use, Use::UNKNOWN);
+        EXPECT_EQ(in_flight->result->status, Status::SUBMITTED);
+        EXPECT_EQ(unknown->result->status, Status::SUBMITTED);
+        EXPECT_EQ(released, 0);
+        {
+            VSL_NAMESPACE::impl::SubmissionSnapshot settled;
+            add_both(settled);
+            settled.settle_device_idle(vk::Result::eSuccess);
+            EXPECT_NO_THROW(settled.require_unused("Submission is still in use"));
+            // 結果を先に確定し、保持はsnapshotの破棄で解放する。
+            EXPECT_EQ(in_flight->use, Use::IDLE);
+            EXPECT_EQ(unknown->use, Use::NOT_SUBMITTED);
+            EXPECT_EQ(in_flight->result->status, Status::COMPLETE);
+            EXPECT_EQ(unknown->result->status, Status::CANCELLED);
+            EXPECT_EQ(released, 0);
+        }
+        EXPECT_EQ(released, 2);
+        // 確定後の再確認・解放・破棄では、重ねて回収しない。
+        {
+            VSL_NAMESPACE::impl::SubmissionSnapshot again;
+            add_both(again);
+            again.settle_device_idle(vk::Result::eSuccess);
+        }
+        VSL_NAMESPACE::impl::release_completion_resources(*in_flight);
+        VSL_NAMESPACE::impl::release_completion_resources(*unknown);
+        in_flight.reset();
+        unknown.reset();
+        EXPECT_EQ(released, 2);
+    }
+
     TEST_F(PhaseCompletionVulkanIntegrationTest, SubmittedWorkRetainsItsWaitAndSignalSemaphores) {
         auto manager = make_manager();
         // 寿命の検証に失敗しても使用中のハンドルを破棄しないよう、別の参照を保持する。
@@ -195,6 +357,8 @@ namespace {
         EXPECT_GT(available_owner.use_count(), 1);
         EXPECT_GT(finished_owner.use_count(), 1);
         ASSERT_TRUE(completion.wait());
+        EXPECT_EQ(available_owner.use_count(), 1);
+        EXPECT_EQ(finished_owner.use_count(), 1);
         manager.wait_idle();
     }
     TEST_F(PhaseCompletionVulkanIntegrationTest, ExternalFenceWaitAndResetPreserveTheOriginalCompletion) {
@@ -497,6 +661,73 @@ namespace {
         EXPECT_EQ(pool.owner().use_count(), 1);
     }
 
+    TEST_F(PhaseCompletionVulkanIntegrationTest, ExclusiveSubmissionUsesItsOwnRingWithoutChangingTheRecordingParent) {
+        auto manager = make_manager();
+        const auto ring = manager.get_buffer().data_;
+        // 親の状態の詳細はBufferの同期転送のテストで確かめ、ここでは記録中の親と併用できることだけを見る。
+        VSL_NAMESPACE::ComputePhase parent(manager);
+        const auto recording = ring->recording_submission;
+
+        // 送信せずに終えた場合と記録中の例外では、送信せずに取り消して保持を解放する。
+        for (const bool thrown : {false, true}) {
+            SCOPED_TRACE(thrown);
+            std::weak_ptr<int> held;
+            VSL_NAMESPACE::Completion cancelled;
+            const auto record = [&] {
+                VSL_NAMESPACE::impl::ExclusiveSubmission transfer(manager);
+                auto owner = std::make_shared<int>(0);
+                held = owner;
+                VSL_NAMESPACE::impl::retain_until_completion(transfer.manager().get_buffer(), owner);
+                owner.reset();
+                cancelled = transfer.manager().get_buffer().completion();
+                if (thrown)
+                    throw std::runtime_error("Recording failed");
+            };
+            if (thrown)
+                EXPECT_THROW(record(), std::runtime_error);
+            else
+                record();
+            EXPECT_EQ(cancelled.status(), Status::CANCELLED);
+            EXPECT_TRUE(held.expired());
+        }
+
+        // 送信したWorkは、親と同じdevice・queue・poolを使う専用ringのslotが所有する。
+        {
+            VSL_NAMESPACE::impl::ExclusiveSubmission transfer(manager);
+            auto exclusive = transfer.manager();
+            EXPECT_NE(exclusive.data_, manager.data_);
+            EXPECT_EQ(exclusive.data_->device, manager.data_->device);
+            EXPECT_EQ(exclusive.data_->command_pool, manager.data_->command_pool);
+            EXPECT_EQ(exclusive.data_->graphics_queue, manager.data_->graphics_queue);
+            const auto exclusive_ring = exclusive.data_->command_buffer;
+            EXPECT_NE(exclusive_ring, ring);
+            EXPECT_EQ(exclusive_ring->command_buffers.size(), 1u);
+            std::weak_ptr<int> held;
+            {
+                auto owner = std::make_shared<int>(0);
+                held = owner;
+                VSL_NAMESPACE::impl::retain_until_completion(exclusive.get_buffer(), owner);
+            }
+            // submitの前に、所有者を保持するのは専用のWorkだけになっている。
+            ASSERT_FALSE(held.expired());
+            const auto submitted = exclusive.get_buffer().completion();
+            transfer.submit_and_wait();
+            // 完了を確定した時点で、親とは独立に保持を回収する。
+            EXPECT_EQ(submitted.status(), Status::COMPLETE);
+            EXPECT_TRUE(held.expired());
+            ASSERT_EQ(exclusive_ring->submissions.size(), 1u);
+            EXPECT_EQ(exclusive_ring->submissions.front(), submitted.data_->work.lock());
+            // 送信済みの記録は再送しない。
+            EXPECT_THROW(transfer.submit_and_wait(), std::logic_error);
+            EXPECT_THROW(transfer.submit_and_wait_queue_idle(), std::logic_error);
+        }
+
+        // 親の記録はその後も送信できる。
+        EXPECT_EQ(ring->recording_submission, recording);
+        EXPECT_EQ(parent.submit(), VSL_NAMESPACE::ComputePhase::SubmitResult::SUCCESS);
+        EXPECT_TRUE(parent.completion().wait());
+    }
+
     TEST_F(PhaseCompletionVulkanIntegrationTest, RecordingWhoseNativeResetFailedIsNotReusedAsACommand) {
         const auto native = device.data_->device;
         // RESET_COMMAND_BUFFERを持たないpoolでは、個別のresetを検証layerが拒否して失敗を返す。
@@ -588,6 +819,104 @@ namespace {
         (void)different_index;
         device.data_->device.waitIdle();
     }
+    TEST_F(PhaseCompletionVulkanIntegrationTest, DeferredAcquireNeedsItsOwnFenceAfterDeviceIdle) {
+        auto manager = make_manager();
+        const auto native = device.data_->device;
+        vsl::SynchroManager sync(device);
+        auto available = sync.create_semaphore("available");
+        auto& use = vsl::lifetime::prepare_wsi(available.data_->wsi, device.data_);
+        use.acquire_fences.push_back(native.createFenceUnique({}));
+        const auto fence = *use.acquire_fences.front();
+        const std::weak_ptr pending = available.data_->wsi;
+        // 自動破棄で使用終了を確認できなかった直後から、実際の未 signal fence で再試行する。
+        vsl::lifetime::defer_wsi(*available.data_);
+        EXPECT_FALSE(available.data_->wsi);
+        EXPECT_EQ(available.size(), 0u);
+        manager.wait_idle();
+        ASSERT_FALSE(pending.expired());
+        native.getQueue(queue_family, 0).submit(vk::SubmitInfo{}, fence);
+        manager.wait_idle();
+        EXPECT_TRUE(pending.expired());
+        EXPECT_FALSE(device.data_->unresolved_wsi);
+    }
+
+    TEST_F(PhaseCompletionVulkanIntegrationTest, FailedIdleKeepsSurfaceAndExcludesLaterRetirementsFromRetry) {
+        auto manager = make_manager();
+        auto chain = vsl_test::metadata_swapchain(device);
+        chain->surface = std::make_shared<vsl::impl::SurfaceImpl>();
+        chain->presentation_semaphores.push_back(device.data_->device.createSemaphoreUnique({}));
+        const std::weak_ptr old_surface = chain->surface;
+        vsl::lifetime::prepare_wsi(chain->wsi, device.data_);
+        vsl::lifetime::defer_wsi(*chain);
+        chain = {};
+        auto first = vsl::lifetime::take_wsi(*device.data_);
+        vsl::lifetime::settle_wsi(std::move(first), vk::Result::eErrorOutOfHostMemory);
+        EXPECT_FALSE(old_surface.expired());
+
+        auto retry = vsl::lifetime::take_wsi(*device.data_);
+        auto next = vsl_test::metadata_swapchain(device);
+        vsl::lifetime::prepare_wsi(next->wsi, device.data_);
+        const std::weak_ptr later = next->wsi;
+        vsl::lifetime::defer_wsi(*next);
+        vsl::lifetime::settle_wsi(std::move(retry), vk::Result::eSuccess);
+        EXPECT_TRUE(old_surface.expired());
+        EXPECT_FALSE(later.expired());
+        manager.wait_idle();
+        EXPECT_TRUE(later.expired());
+    }
+
+    TEST_F(PresentPhaseWindowIntegrationTest, DeferredSwapchainKeepsItsSurfaceAfterTheFacadeIsGone) {
+        make_surface();
+        ASSERT_FALSE(HasFatalFailure());
+        if (!physical.data_->device.getSurfaceSupportKHR(queue_family, surface->data_->surface))
+            GTEST_SKIP() << "Graphics queue cannot present";
+        auto manager = make_manager();
+        const std::weak_ptr parent = surface->data_;
+        const std::weak_ptr native = window->data_->native;
+        {
+            vsl::Swapchain chain(device, surface, std::nullopt, 64, 48);
+            {
+                vsl::DefaultPhase phase(manager, chain);
+                // 取得済みの画像は close 後も返す。次の取得は native 呼び出し前に拒否する。
+                ASSERT_TRUE(window->close());
+                phase.cancel();
+                ASSERT_TRUE(phase.completion().wait());
+            }
+            EXPECT_THROW((vsl::DefaultPhase(manager, chain)), std::invalid_argument);
+            surface.reset();
+            chain.images.clear();
+            ASSERT_TRUE(chain.data_->wsi);
+            vsl::lifetime::defer_wsi(*chain.data_);
+            EXPECT_FALSE(chain.data_->swap_chain);
+        }
+        EXPECT_FALSE(parent.expired());
+        EXPECT_FALSE(native.expired());
+        manager.wait_idle();
+        EXPECT_TRUE(parent.expired());
+        EXPECT_TRUE(native.expired());
+    }
+
+    TEST_F(PresentPhaseWindowIntegrationTest, PresentUsesAcquiredGenerationEvenAfterAccessorReplacement) {
+        make_surface();
+        ASSERT_FALSE(HasFatalFailure());
+        if (!physical.data_->device.getSurfaceSupportKHR(queue_family, surface->data_->surface))
+            GTEST_SKIP() << "Graphics queue cannot present";
+        auto manager = make_manager();
+        vsl::DefaultPhase phase(manager, vsl::Swapchain(device, surface, std::nullopt, 64, 48));
+        const std::weak_ptr generation = phase.swapchain.data_.owner();
+        {
+            vsl::RenderPass pass(phase.swapchain);
+            vsl::FrameBuffer target(phase.swapchain, pass);
+            phase << vsl::command::RenderPassBegin(pass, target) << vsl::command::RenderPassEnd{};
+        }
+        phase.swapchain = {};
+        ASSERT_EQ(phase.submit_commands(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        ASSERT_TRUE(phase.completion().wait());
+        EXPECT_FALSE(generation.expired());
+        EXPECT_EQ(phase.present(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        EXPECT_TRUE(generation.expired());
+    }
+
     TEST_F(PresentPhaseWindowIntegrationTest, CancelledAcquiredFrameCanBeFollowedByAnotherFrame) {
         make_surface();
         ASSERT_FALSE(HasFatalFailure());
@@ -601,6 +930,7 @@ namespace {
             VSL_NAMESPACE::DefaultPhase phase(manager, chain);
             auto discarded = phase.completion();
             phase << VSL_NAMESPACE::command::RenderPassBegin(pass, target); // 終了コマンドを省略し、記録途中のキャンセルを確かめる。
+            phase.swapchain = {};
             phase.cancel();
             EXPECT_EQ(discarded.status(), VSL_NAMESPACE::Completion::Status::CANCELLED);
             EXPECT_TRUE(phase.completion().wait());
@@ -613,6 +943,40 @@ namespace {
         }
         device.data_->device.waitIdle();
     }
+    TEST_F(PresentPhaseWindowIntegrationTest, PresentKeepsItsSignalAfterGraphicsCompletionAndAcrossCancel) {
+        make_surface();
+        ASSERT_FALSE(HasFatalFailure());
+        if (!physical.data_->device.getSurfaceSupportKHR(queue_family, surface->data_->surface))
+            GTEST_SKIP() << "Graphics queue cannot present";
+        VSL_NAMESPACE::Swapchain chain(device, surface, std::nullopt, 64, 48);
+        VSL_NAMESPACE::RenderPass pass(chain);
+        VSL_NAMESPACE::FrameBuffer target(chain, pass);
+        auto manager = make_manager().independent(1);
+        VSL_NAMESPACE::SynchroManager sync(device);
+        auto available = sync.create_semaphore("available");
+        auto finished = sync.create_semaphore("finished", chain.get_swap_image_size());
+        {
+            VSL_NAMESPACE::DefaultPhase phase(manager, chain, available, finished);
+            auto discarded = phase.completion();
+            phase.cancel();
+            EXPECT_EQ(discarded.status(), VSL_NAMESPACE::Completion::Status::CANCELLED);
+            ASSERT_TRUE(phase.completion().wait());
+        }
+        VSL_NAMESPACE::DefaultPhase phase(manager, chain, available, finished);
+        phase << VSL_NAMESPACE::command::RenderPassBegin(pass, target) << VSL_NAMESPACE::command::RenderPassEnd{};
+        ASSERT_EQ(phase.submit_commands(), VSL_NAMESPACE::ComputePhase::SubmitResult::SUCCESS);
+        ASSERT_TRUE(phase.completion().wait());
+        EXPECT_NO_THROW(available.destroy());
+        EXPECT_THROW(finished.destroy(), std::logic_error);
+        ASSERT_TRUE(sync.get_semaphore("finished"));
+        ASSERT_EQ(phase.present(), VSL_NAMESPACE::ComputePhase::SubmitResult::SUCCESS);
+        ASSERT_TRUE(finished.data_->wsi);
+        EXPECT_TRUE(finished.data_->wsi->queue);
+        EXPECT_NO_THROW(finished.destroy());
+        EXPECT_FALSE(finished.data_->wsi);
+        EXPECT_EQ(finished.size(), 0u);
+    }
+
     TEST_F(PresentPhaseWindowIntegrationTest, PresentDoesNotWaitForUnrelatedUnsignaledFrameFences) {
         make_surface();
         ASSERT_FALSE(HasFatalFailure());

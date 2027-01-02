@@ -52,7 +52,7 @@ phase << pipeline.bind_vertices(vertices).bind_resources(frame.set).draw(3);
 - callbackが例外を投げた場合、そのPhaseでは以後get/updateを拒否する。Phaseをcancelして次のPhaseで再度更新する。再入も拒否する。
 - 記録中かどうかは公開stateだけでなく、内部のrecording submissionとCompletionの一致でも照合する。別manager・交換されたbuffer ring・未setup・送信済み・cancel済み・不正なslotを拒否する。
 - 再利用時のGPU完了待ちは既存Phaseのprepareが担当する。Typed層は完了済み／cancel済みを確認し、独自の待機やsubmitは行わない。
-- 使用したFrameの所有者をCompletionへ渡す。コンテナが破棄・moveされても、送信が使用するFrameは送信完了まで保持される。
+- `TypedFrameResources<Frame>` は既定の `FrameRetention::WORK` で、使用した Frame を送信 Work の破棄まで保持する。完了観測後も次の枠の再利用まで残ることがある。`TypedFrameResources<Frame, FrameRetention::COMPLETION>` は完了観測または取消時に記録分の保持を外す。どちらもコンテナの破棄・move 後に GPU が使用中の Frame を保持する。
 - Frame型を持つコンテナのcopyは禁止し、moveを許可する。APIは単一のrecordingスレッドで使用する。
 
 ### 所有と更新の契約

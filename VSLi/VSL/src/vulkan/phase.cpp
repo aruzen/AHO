@@ -1,14 +1,13 @@
 #include "submission.hpp"
+#include <VSL/lifetime/wsi_retirement.hpp>
+#include <VSL/lifetime/native_window.hpp>
 #include <VSL/operation/submission_ops.hpp>
+#include <VSL/operation/sync_ops.hpp>
 #include <VSL/vulkan/phase.hpp>
 #include <exception>
 #include <stdexcept>
 
 namespace VSL_NAMESPACE {
-    struct DefaultPhase::Presentation {
-        vk::UniqueFence acquire_fence;
-    };
-
     ComputePhase::ComputePhase(CommandManager manager,
                                std::optional<SemaphoreHolder> available,
                                std::optional<SemaphoreHolder> finished,
@@ -21,14 +20,19 @@ namespace VSL_NAMESPACE {
     }
 
     void ComputePhase::prepare() {
+        if ((next_image_available && !next_image_available->data_) || (calculation_finish && !calculation_finish->data_))
+            throw std::invalid_argument("Semaphore is empty");
+        prepare(next_image_available ? next_image_available->data_ : impl::SemaphoreRef{},
+                calculation_finish ? calculation_finish->data_ : impl::SemaphoreRef{});
+    }
+
+    void ComputePhase::prepare(const impl::SemaphoreRef& wait, const impl::SemaphoreRef& signal) {
         auto buffers = manager.data_->command_buffer;
         if (buffers->recording)
             throw std::logic_error("A phase is already recording on this manager");
-        if (next_image_available && (!next_image_available->data_ ||
-                                     next_image_available->data_.owner()->device != manager.data_->device))
+        if (wait && (!wait.owner() || wait.owner()->device != manager.data_->device))
             throw std::invalid_argument("Acquire semaphore device mismatch");
-        if (calculation_finish && (!calculation_finish->data_ ||
-                                   calculation_finish->data_.owner()->device != manager.data_->device))
+        if (signal && (!signal.owner() || signal.owner()->device != manager.data_->device))
             throw std::invalid_argument("Signal semaphore device mismatch");
         if (in_flight_fence && (!in_flight_fence->data_ ||
                                 in_flight_fence->data_.owner()->device != manager.data_->device))
@@ -46,15 +50,16 @@ namespace VSL_NAMESPACE {
             // 結果を保存した後で保持を解放する。解放中にslotが使われた場合はbegin()で拒否する。
             impl::release_completion_resources(*previous);
         }
-        if (next_image_available && next_image_available->data_->semaphores.size() <= frame_slot)
-            throw std::invalid_argument("Acquire semaphore count must cover frame slots");
+        auto next = impl::make_submission_work(manager.data_->device);
+        if (wait) {
+            next->wait_semaphore.reserve(wait);
+            if (next->wait_semaphore.ref()->semaphores.size() <= frame_slot)
+                throw std::invalid_argument("Acquire semaphore count must cover frame slots");
+        }
+        if (signal)
+            next->signal_semaphore.reserve(signal);
         if (in_flight_fence && in_flight_fence->data_->fences.size() <= frame_slot)
             throw std::invalid_argument("Fence count must cover frame slots");
-        auto next = impl::make_submission_work(manager.data_->device);
-        if (next_image_available)
-            next->resources.push_back(next_image_available->data_.owner());
-        if (calculation_finish)
-            next->resources.push_back(calculation_finish->data_.owner());
         if (in_flight_fence) {
             next->external_fence = in_flight_fence->data_;
             next->external_fence->submissions.resize(next->external_fence->fences.size());
@@ -102,10 +107,10 @@ namespace VSL_NAMESPACE {
         if (buffers->current_buffer_idx != frame_slot)
             throw std::logic_error("Frame slot changed while recording");
         std::vector<vk::Semaphore> waits, signals;
-        if (next_image_available)
-            waits.push_back(next_image_available->data_->semaphores.at(frame_slot));
-        if (calculation_finish)
-            signals.push_back(calculation_finish->data_->semaphores.at(signal_index));
+        if (const auto& wait = work->wait_semaphore.ref())
+            waits.push_back(wait->semaphores.at(frame_slot));
+        if (const auto& signal = work->signal_semaphore.ref())
+            signals.push_back(signal->semaphores.at(signal_index));
         else if (auto chain = buffers->acquired_swapchain.lock())
             signals.push_back(*chain->presentation_semaphores.at(signal_index));
         auto stages = vk::PipelineStageFlags(static_cast<std::uint32_t>(wait_stage));
@@ -205,30 +210,43 @@ namespace VSL_NAMESPACE {
         if (!swapchain.data_ || !swapchain.data_->swap_chain ||
             swapchain.data_.owner()->device != manager.data_->device)
             throw std::invalid_argument("A swapchain is required");
+        const auto& surface = swapchain.data_->surface;
+        if (!surface || !surface->window || surface->window->closed)
+            throw std::invalid_argument("Cannot acquire an image for a closed window");
         auto buffers = manager.data_->command_buffer;
         if (buffers->recording)
             throw std::logic_error("A phase is already recording");
         buffers->current_buffer_idx = (buffers->current_buffer_idx + 1) % buffers->command_buffers.size();
         prepare();
         const auto count = swapchain.data_->swap_chain_images.size();
-        if (calculation_finish && calculation_finish->data_->semaphores.size() < count)
+        const auto& wait = work->wait_semaphore.ref();
+        const auto& signal = work->signal_semaphore.ref();
+        if (signal && signal->semaphores.size() < count)
             throw std::invalid_argument("Present semaphores must cover swapchain images");
+        const auto queue = manager.data_->present_queue;
+        const auto& parent = manager.data_->device;
+        auto& chain_use = lifetime::prepare_wsi(swapchain.data_->wsi, parent);
+        if (signal)
+            lifetime::prepare_wsi(signal->wsi, parent);
+        if ((signal && signal->wsi->queue && signal->wsi->queue != queue) ||
+            (chain_use.queue && chain_use.queue != queue))
+            throw std::logic_error("Presentation queue changed while still in use");
         auto device = manager.data_->device->device;
-        if (!calculation_finish && swapchain.data_->presentation_semaphores.empty()) {
+        if (!signal && swapchain.data_->presentation_semaphores.empty()) {
+            std::vector<vk::UniqueSemaphore> semaphores;
+            semaphores.reserve(count);
             for (std::size_t i = 0; i < count; ++i)
-                swapchain.data_->presentation_semaphores.push_back(device.createSemaphoreUnique({}));
+                semaphores.push_back(device.createSemaphoreUnique({}));
+            swapchain.data_->presentation_semaphores = std::move(semaphores);
         }
-        vk::Semaphore available;
-        vk::Fence acquired;
-        if (next_image_available)
-            available = next_image_available->data_->semaphores.at(frame_slot);
-        else {
-            _presentation = std::make_shared<Presentation>();
-            _presentation->acquire_fence = device.createFenceUnique({});
-            acquired = *_presentation->acquire_fence;
-        }
-        auto result = device.acquireNextImageKHR(swapchain.data_->swap_chain, UINT64_MAX,
-                                                 available, acquired, &image_index);
+        auto& acquire_use = wait ? lifetime::prepare_wsi(wait->wsi, parent) : chain_use;
+        const auto slot = wait ? frame_slot : 0;
+        if (acquire_use.acquire_fences.empty())
+            acquire_use.acquire_fences.resize(wait ? wait->semaphores.size() : 1);
+        auto& fence = acquire_use.acquire_fences.at(slot);
+        auto acquired = operation::prepare_acquire_fence(device, fence);
+        const auto available = wait ? wait->semaphores.at(frame_slot) : vk::Semaphore{};
+        auto result = device.acquireNextImageKHR(swapchain.data_->swap_chain, UINT64_MAX, available, *acquired, &image_index);
         if (result == vk::Result::eErrorOutOfDateKHR) {
             recreate = true;
             ComputePhase::cancel();
@@ -237,13 +255,17 @@ namespace VSL_NAMESPACE {
         if (result != vk::Result::eSuccess && result != vk::Result::eSuboptimalKHR)
             throw std::runtime_error("Swapchain acquire failed: " + vk::to_string(result));
         recreate = result == vk::Result::eSuboptimalKHR;
-        if (acquired && device.waitForFences(acquired, true, UINT64_MAX) != vk::Result::eSuccess)
+        _acquired = swapchain.data_;
+        fence = std::move(acquired);
+        if (!wait && operation::wait_fence(device, *fence, UINT64_MAX) != vk::Result::eSuccess)
             throw std::runtime_error("Swapchain acquire wait failed");
+        if (signal)
+            _present_signal.reserve(signal);
         signal_index = image_index;
         begin();
         buffers->acquired_image_index = image_index;
-        buffers->acquired_swapchain = swapchain.data_;
-        completion_.retain(swapchain.data_.owner());
+        buffers->acquired_swapchain = _acquired;
+        impl::retain_until_completion(manager.get_buffer(), _acquired.owner());
     }
     std::uint32_t DefaultPhase::get_current_index() {
         return manager.get_current_buffer_idx();
@@ -251,17 +273,31 @@ namespace VSL_NAMESPACE {
     DefaultPhase::SubmitResult DefaultPhase::submit_commands() {
         if (state == State::ERROR_ && recreate)
             return SubmitResult::WANT_RECREATE_SWAPCHAIN;
-        return ComputePhase::submit();
+        try {
+            return ComputePhase::submit();
+        } catch (...) {
+            // 再試行できない送信には present が続かない。投入が未確定なら Work の予約は残る。
+            if (state == State::ERROR_)
+                _present_signal.reset();
+            throw;
+        }
     }
     DefaultPhase::SubmitResult DefaultPhase::present() {
         if (state != State::FINISH_SUBMIT || _presented)
             return SubmitResult::FAILED;
-        vk::Semaphore finished = calculation_finish ? calculation_finish->data_->semaphores.at(image_index)
-                                                    : *swapchain.data_->presentation_semaphores.at(image_index);
-        auto chain = swapchain.data_->swap_chain;
+        const auto& signal = _present_signal.ref();
+        const auto finished = signal ? signal->semaphores.at(image_index) : *_acquired->presentation_semaphores.at(image_index);
+        auto chain = _acquired->swap_chain;
         vk::PresentInfoKHR info{.waitSemaphoreCount = 1, .pWaitSemaphores = &finished, .swapchainCount = 1, .pSwapchains = &chain, .pImageIndices = &image_index};
-        auto result = manager.data_->present_queue.presentKHR(&info);
+        // graphics fence は present の wait を含まない。回収時に queue を確認する。
+        const auto queue = manager.data_->present_queue;
+        _acquired->wsi->queue = queue;
+        if (signal)
+            signal->wsi->queue = queue;
+        auto result = queue.presentKHR(&info);
         _presented = true;
+        _acquired = {};
+        _present_signal.reset();
         if (recreate || result == vk::Result::eSuboptimalKHR || result == vk::Result::eErrorOutOfDateKHR)
             return SubmitResult::WANT_RECREATE_SWAPCHAIN;
         if (result != vk::Result::eSuccess)
@@ -283,16 +319,19 @@ namespace VSL_NAMESPACE {
         if (state == State::WAIT_SUBMIT) {
             // 途中の記録を破棄し、取得時のセマフォを消費して画像を画面表示に戻す。
             // 破棄した記録の完了状態はキャンセルのまま維持する。
+            impl::SemaphoreUse available;
+            if (const auto& wait = work->wait_semaphore.ref())
+                available.reserve(wait);
             ComputePhase::cancel();
-            prepare();
+            prepare(available.ref(), _present_signal.ref());
             signal_index = image_index;
             begin();
             auto buffers = manager.data_->command_buffer;
             buffers->acquired_image_index = image_index;
-            buffers->acquired_swapchain = swapchain.data_;
-            completion_.retain(swapchain.data_.owner());
+            buffers->acquired_swapchain = _acquired;
+            impl::retain_until_completion(manager.get_buffer(), _acquired.owner());
             vk::ImageMemoryBarrier barrier{
-                .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::ePresentSrcKHR, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = swapchain.data_->swap_chain_images.at(image_index), .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+                .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::ePresentSrcKHR, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = _acquired->swap_chain_images.at(image_index), .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
             buffers->command_buffers.at(frame_slot).pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eBottomOfPipe, {}, {}, {}, barrier);
             DefaultPhase::submit_commands(); // キャンセル時は派生クラスの終了コールバックを呼ばない。
         }
@@ -327,3 +366,52 @@ VSL_NAMESPACE::DefaultPhaseStream& VSL_NAMESPACE::DefaultPhaseStream::operator<<
     cmd->invoke(*this, manager.get_pool(), manager.get_buffer(), manager);
     return *this;
 }
+
+namespace VSL_NAMESPACE::impl {
+    namespace {
+        // 親のdevice・queue・command_poolを共有し、専用の1 slot command bufferを持つmanagerを作る。
+        CommandManager make_exclusive_manager(CommandManager parent);
+
+        CommandManager make_exclusive_manager(CommandManager parent) {
+            if (!parent.data_ || !parent.data_->device || !parent.data_->command_pool)
+                throw std::invalid_argument("Command manager is empty");
+            auto buffer = parent.make_exclusive_buffer(1);
+            auto data = std::make_shared<CommandManagerImpl>();
+            data->device = parent.data_->device;
+            data->command_pool = parent.data_->command_pool;
+            data->command_buffer = std::move(buffer.data_);
+            data->graphics_queue = parent.data_->graphics_queue;
+            data->present_queue = parent.data_->present_queue;
+            return CommandManager(std::move(data));
+        }
+    } // namespace
+
+    ExclusiveSubmission::ExclusiveSubmission(CommandManager parent) : _phase(make_exclusive_manager(std::move(parent))) {}
+
+    ExclusiveSubmission::~ExclusiveSubmission() {
+        // Phaseの破棄による自動送信を行わない。送信済み・取消済みでは何もしない。
+        _phase.cancel();
+    }
+
+    vk::CommandBuffer ExclusiveSubmission::command() const {
+        if (_phase.state != ComputePhase::State::WAIT_SUBMIT)
+            throw std::logic_error("Exclusive submission is not recording");
+        return _phase.manager.data_->command_buffer->command_buffers.at(_phase.frame_slot);
+    }
+
+    void ExclusiveSubmission::submit_and_wait() {
+        const auto completion = submit();
+        if (!completion.wait(UINT64_MAX))
+            throw std::runtime_error("Exclusive submission did not complete");
+    }
+
+    Completion ExclusiveSubmission::submit() {
+        if (_phase.state != ComputePhase::State::WAIT_SUBMIT)
+            throw std::logic_error("Exclusive submission is not recording");
+        const auto completion = _phase.completion();
+        // 投入の失敗は例外になり、成否が不明なWorkは専用ringのslotに残る。
+        if (_phase.submit() != ComputePhase::SubmitResult::SUCCESS)
+            throw std::logic_error("Exclusive submission was not submitted");
+        return completion;
+    }
+} // namespace VSL_NAMESPACE::impl

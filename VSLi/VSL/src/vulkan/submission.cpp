@@ -17,7 +17,6 @@ namespace VSL_NAMESPACE::impl {
         void settle_after_idle(SubmissionWork& work, vk::Result idle) noexcept;
         void withdraw_unresolved(SubmissionWork& work) noexcept;
         void adopt_unresolved(SubmissionWork& work) noexcept;
-        bool holds(const SubmissionWork& work, const std::shared_ptr<void>& owner) noexcept;
 
         void publish(SubmissionWork& work, Completion::Status status) noexcept {
             if (work.result)
@@ -98,11 +97,25 @@ namespace VSL_NAMESPACE::impl {
             }
         }
 
-        bool holds(const SubmissionWork& work, const std::shared_ptr<void>& owner) noexcept {
-            const auto same = [&](const std::shared_ptr<void>& held) { return !held.owner_before(owner) && !owner.owner_before(held); };
-            return std::ranges::any_of(work.completion_resources, same) || std::ranges::any_of(work.resources, same);
-        }
     } // namespace
+
+    SemaphoreUse::~SemaphoreUse() {
+        reset();
+    }
+
+    void SemaphoreUse::reserve(const SemaphoreRef& value) {
+        if (_value || !value || !value.owner() || value->semaphores.empty())
+            throw std::logic_error("Semaphore is destroyed or already reserved by this use");
+        _value = value;
+        ++_value->reservations;
+    }
+
+    void SemaphoreUse::reset() noexcept {
+        if (_value) {
+            --_value->reservations;
+            _value = {};
+        }
+    }
 
     CompletionRetention::CompletionRetention(const CommandBuffer& buffer, std::size_t owners) {
         if (!buffer.data_)
@@ -112,9 +125,11 @@ namespace VSL_NAMESPACE::impl {
             return;
         if (!buffer.data_->recording || _work->use != SubmissionUse::RECORDING || !_work->result ||
             _work->result->status != Completion::Status::PENDING)
-            throw std::logic_error("Buffer retention requires a recording phase");
+            throw std::logic_error("Resource retention requires a recording phase");
         _restore = _work->completion_resources.size();
-        _work->completion_resources.reserve(_restore + owners);
+        // 単体は重複の検査後、追加が必要な場合だけ emplace_back で確保する。
+        if (owners > 1)
+            _work->completion_resources.reserve(_restore + owners);
         _reserved = owners;
     }
 
@@ -124,15 +139,6 @@ namespace VSL_NAMESPACE::impl {
         auto& owners = _work->completion_resources;
         if (owners.size() > _restore)
             owners.erase(std::next(owners.begin(), static_cast<std::ptrdiff_t>(_restore)), owners.end());
-    }
-
-    void CompletionRetention::add(std::shared_ptr<void> owner) {
-        if (!_work || !owner.use_count() || holds(*_work, owner))
-            return;
-        if (!_reserved)
-            throw std::logic_error("Buffer retention exceeds its reservation");
-        _work->completion_resources.push_back(std::move(owner)); // 予約済みのため再確保しない。
-        --_reserved;
     }
 
     SubmissionSnapshot::~SubmissionSnapshot() {
@@ -209,6 +215,8 @@ namespace VSL_NAMESPACE::impl {
         // 一覧を外してから破棄し、deleterが同じWorkを観測しても空の一覧だけを見る。
         const auto released = std::move(work.completion_resources);
         work.completion_resources.clear();
+        work.wait_semaphore.reset();
+        work.signal_semaphore.reset();
     }
 
     vk::Result observe_submission(SubmissionWork& work, std::uint64_t timeout) noexcept {
@@ -292,17 +300,37 @@ namespace VSL_NAMESPACE::impl {
         return count;
     }
 
+    void ExclusiveSubmission::submit_and_wait_queue_idle() {
+        const auto completion = submit();
+        // 結果を確定する間、この送信のWorkを所有する。他の送信は対象にしない。
+        const auto work = completion.data_->work.lock();
+        if (!work)
+            throw std::logic_error("Exclusive submission has no work");
+        const auto idle = operation::wait_queue_idle(_phase.manager.data_->graphics_queue);
+        // その他のエラーでは使用の終了を確認できないため、Workを専用ringのslotに残す。
+        if (idle != vk::Result::eSuccess && idle != vk::Result::eErrorDeviceLost)
+            throw std::runtime_error("Exclusive submission queue wait failed: " + vk::to_string(idle));
+        // queueの完了でfenceもsignal済みのため、再照会せずに待機の結果で確定する。device lostは取消として保存する。
+        settle_native(*work, idle);
+        release_completion_resources(*work);
+        if (idle != vk::Result::eSuccess)
+            throw std::runtime_error("Exclusive submission did not complete: " + vk::to_string(idle));
+    }
+
     SubmissionImpl::~SubmissionImpl() {
         if (observed_status)
             *observed_status = status == Completion::Status::PENDING ? Completion::Status::CANCELLED : status;
     }
 
     SubmissionWork::~SubmissionWork() {
+        if (!result)
+            return; // 移動先が送信の状態と予約を引き継いだ。
         // 使用の終了を確認できない場合は、保持している実体を解放せず、状態ごとDeviceへ預ける。
         if (!wait_until_unused(*this)) {
             adopt_unresolved(*this);
             return;
         }
+        release_completion_resources(*this);
         if (command_pool && command_buffer && command_pool->command_pool)
             command_pool.owner()->device->device.freeCommandBuffers(command_pool->command_pool, 1, &command_buffer);
     }
@@ -328,6 +356,11 @@ namespace VSL_NAMESPACE {
         const auto work = data_ ? data_->work.lock() : nullptr;
         if (!work || data_->status != Status::PENDING || work->use != impl::SubmissionUse::RECORDING)
             throw std::logic_error("Resources must be retained before submission");
+        // 明示した Work 寿命が優先する。追加に失敗しても使用完了までの保持は残す。
         work->resources.push_back(std::move(resource));
+        const auto& owner = work->resources.back();
+        std::erase_if(work->completion_resources, [&](const auto& held) {
+            return !held.owner_before(owner) && !owner.owner_before(held);
+        });
     }
 } // namespace VSL_NAMESPACE

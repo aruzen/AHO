@@ -1,7 +1,6 @@
 #pragma once
 #include "../define.hpp"
-#include "pv.hpp"
-#include "buffer_and_image_accessor.hpp"
+#include "../lifetime/resource_ref.hpp"
 
 #include <memory>
 #include <map>
@@ -10,11 +9,30 @@
 #include "device.hpp"
 
 namespace VSL_NAMESPACE {
+    namespace impl {
+        // Holder のコピーと native semaphore の使用予約を区別する。未確定の Work へ移動しても予約は一つ。
+        class SemaphoreUse {
+            SemaphoreRef _value;
+
+        public:
+            SemaphoreUse() = default;
+            SemaphoreUse(const SemaphoreUse&) = delete;
+            SemaphoreUse& operator=(const SemaphoreUse&) = delete;
+            SemaphoreUse(SemaphoreUse&&) noexcept = default;
+            ~SemaphoreUse();
+            void reserve(const SemaphoreRef& value);
+            void reset() noexcept;
+            const SemaphoreRef& ref() const noexcept { return _value; }
+        };
+    } // namespace impl
+
     struct SemaphoreHolder {
         // 解決済みの実体と所有単位。親Deviceはowner()->deviceから得る。
         impl::SemaphoreRef data_;
 
         std::size_t size() const;
+        // Phase が予約中、または送信の終了が未確認なら登録を保って std::logic_error を送出する。
+        // 画面表示に使った場合は回収前に present queue の処理終了を確認する。
         void destroy();
     };
 

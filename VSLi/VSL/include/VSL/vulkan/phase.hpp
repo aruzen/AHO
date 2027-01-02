@@ -75,6 +75,7 @@ namespace VSL_NAMESPACE {
         bool recreate = false;
         int initial_exceptions = 0;
         void prepare();
+        void prepare(const impl::SemaphoreRef& wait, const impl::SemaphoreRef& signal);
         void begin();
         void finish_noexcept() noexcept;
     };
@@ -100,8 +101,10 @@ namespace VSL_NAMESPACE {
 
     private:
         bool _presented = false;
-        struct Presentation;
-        std::shared_ptr<Presentation> _presentation;
+        // 公開 accessor が差し替わっても取得した世代へ返す。
+        impl::SwapchainRef _acquired;
+        // graphics の完了を先に観測しても、present まで signal の破棄を防ぐ。
+        impl::SemaphoreUse _present_signal;
 
     public:
         ~DefaultPhase();

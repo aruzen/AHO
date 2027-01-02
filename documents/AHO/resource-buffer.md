@@ -45,7 +45,7 @@ GPU Bufferからは`destination.upload(source, destination_offset, source_offset
 
 使用中はassign/write/read/map/reserve/resizeを拒否する。busyはPENDING/SUBMITTEDでtrue、waitは未送信ならfalse、送信済みなら指定timeoutで待機する。同じPhaseでの複数転送は許可するが、その間にCPUから内容を変更してはならない。キャンセル後は再利用できる。
 
-同じResourceへの並行したCPUアクセスは呼び出し側で同期する。AHOの使用状態はupload/Texture更新と、Typed adapterを介したdraw/dispatchを追跡する。native()や取得済みのmapから直接操作する場合、以後のCPU/GPUアクセスの同期は呼び出し側で管理する。
+同じResourceへの並行したCPUアクセスは呼び出し側で同期する。AHOの使用状態はupload/Texture更新と、Typed adapterを介したdraw/dispatchを追跡する。VSL の CopyBuffer と CPU 側の copy も物理世代の使用状態を共有する。取得済みの mapping への直接アクセスは呼び出し側で同期する。[世代と使用状態の契約](../typed-buffer-interop.md)を参照。
 
 ## Typedとの接続
 
@@ -106,6 +106,6 @@ custom.reserve(128);
 - mapを省略した場合、HostVisibleを要求するVSL型には標準のdata()を利用する。それ以外にはCPUアクセスAPIを生成しない。
 - reallocate(old_storage, capacity)は、同じdevice上で要求容量以上の新しいStorageを返す。コピー可能なCustomizationとCPUアクセスが揃う場合だけreserve/resizeを提供し、既存データの保存はAHOが行う。再確保失敗時は元のResourceを維持する。
 - mapだけの型、カスタマイズなしの型、move-onlyなCustomizationも利用できる。固定容量の型のassignは、既存容量内でのみ利用できる。
-- native()は保持するVSL Bufferを元の型で返す。基礎となるVSLハンドル自体の差し替えは、AHOのマップと状態を無効にするため行わない。
+- `native()` は左辺値から現在の Storage を元の型の const 参照で借りる。再確保後は参照を取り直す。別の Storage を使うときは `make_custom_buffer(storage)` で新しい Buffer を作る。
 
 BufferBindingは転送に必要な参照と使用状態を共有する。AHOの各処理はGPUBuffer conceptとこのbindingを利用し、Custom専用の転送実装を追加しない。SubmissionはStorage・Customization・マップを含むResourceを保持する。Completionを持つ管理状態はSubmissionへ保持せず、循環を避ける。

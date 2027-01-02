@@ -73,7 +73,8 @@ namespace VSL_NAMESPACE::storage {
     constexpr std::expected<Footprint, LayoutError> plan_layout(std::span<const Footprint> elements, std::span<Slot> slots) noexcept;
     template<std::size_t N>
     constexpr std::expected<FixedLayout<N>, LayoutError> plan_layout(const std::array<Footprint, N>& elements) noexcept;
-    // 計画順の制約(offset昇順・非重複)、整列、範囲、容量をcapacityに対して検査する。
+    // 計画順、整列、範囲を検査し、確保に必要な最小バイト数と最大alignmentを返す。
+    constexpr std::expected<Footprint, LayoutError> required_region(std::span<const Slot> slots) noexcept;
     constexpr std::expected<void, LayoutError> validate_slots(std::span<const Slot> slots, std::size_t capacity) noexcept;
 
     template<class T>
@@ -155,8 +156,8 @@ namespace VSL_NAMESPACE::storage {
         return layout;
     }
 
-    constexpr std::expected<void, LayoutError> validate_slots(std::span<const Slot> slots, std::size_t capacity) noexcept {
-        std::size_t previous_end = 0;
+    constexpr std::expected<Footprint, LayoutError> required_region(std::span<const Slot> slots) noexcept {
+        Footprint region;
         for (const Slot& slot : slots) {
             if (!is_valid_alignment(slot.alignment))
                 return std::unexpected(LayoutError::INVALID_ALIGNMENT);
@@ -165,12 +166,20 @@ namespace VSL_NAMESPACE::storage {
             const auto end = checked_add(slot.offset, slot.size);
             if (!end)
                 return std::unexpected(end.error());
-            if (slot.offset < previous_end)
+            if (slot.offset < region.size)
                 return std::unexpected(LayoutError::OVERLAP);
-            if (*end > capacity)
-                return std::unexpected(LayoutError::CAPACITY_EXCEEDED);
-            previous_end = *end;
+            region.size = *end;
+            region.alignment = std::max(region.alignment, slot.alignment);
         }
+        return region;
+    }
+
+    constexpr std::expected<void, LayoutError> validate_slots(std::span<const Slot> slots, std::size_t capacity) noexcept {
+        const auto region = required_region(slots);
+        if (!region)
+            return std::unexpected(region.error());
+        if (region->size > capacity)
+            return std::unexpected(LayoutError::CAPACITY_EXCEEDED);
         return {};
     }
 } // namespace VSL_NAMESPACE::storage

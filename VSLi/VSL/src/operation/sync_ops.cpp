@@ -1,4 +1,6 @@
 #include <VSL/operation/sync_ops.hpp>
+#include <VSL/operation/submission_ops.hpp>
+#include <stdexcept>
 
 namespace VSL_NAMESPACE::operation {
     void CommandPoolRecipe::Initialize(impl::CommandPoolImpl&, impl::LogicalDeviceImpl&) noexcept {}
@@ -9,20 +11,46 @@ namespace VSL_NAMESPACE::operation {
         value.command_pool = nullptr;
     }
 
-    void SemaphoreRecipe::Initialize(impl::SemaphoreImpl&, impl::LogicalDeviceImpl&) noexcept {}
-
-    void SemaphoreRecipe::Finalize(impl::SemaphoreImpl& value, impl::LogicalDeviceImpl& device) noexcept {
-        for (auto handle : value.semaphores)
-            device.device.destroySemaphore(handle);
-        value.semaphores.clear();
+    bool wait_present_queue(vk::Queue& queue, vk::Device device) noexcept {
+        if (!queue)
+            return true;
+        auto result = wait_queue_idle(queue);
+        if (result != vk::Result::eSuccess && result != vk::Result::eErrorDeviceLost)
+            result = wait_device_idle(device);
+        if (result != vk::Result::eSuccess && result != vk::Result::eErrorDeviceLost)
+            return false;
+        queue = nullptr;
+        return true;
     }
 
-    void SwapchainRecipe::Initialize(impl::SwapchainImpl&, impl::LogicalDeviceImpl&) noexcept {}
+    // acquire 後、graphics へ投入できなかった場合にも signal の終了を確認できるようにする。
+    // 成功した acquire の fence だけを呼び出し側が slot に戻す。
+    vk::UniqueFence prepare_acquire_fence(vk::Device device, vk::UniqueFence& fence) {
+        if (!fence)
+            return device.createFenceUnique({});
+        if (wait_fence(device, *fence, UINT64_MAX) != vk::Result::eSuccess)
+            throw std::runtime_error("Previous acquire could not be confirmed");
+        auto reusable = std::move(fence);
+        device.resetFences(*reusable);
+        return reusable;
+    }
 
-    void SwapchainRecipe::Finalize(impl::SwapchainImpl& value, impl::LogicalDeviceImpl& device) noexcept {
-        if (value.swap_chain)
-            device.device.destroySwapchainKHR(value.swap_chain);
-        value.swap_chain = nullptr;
+    void create_semaphores(vk::Device device, std::vector<vk::Semaphore>& handles) {
+        for (auto& handle : handles)
+            handle = device.createSemaphore({});
+    }
+
+    void destroy_semaphores(vk::Device device, std::vector<vk::Semaphore>& handles) noexcept {
+        for (auto handle : handles)
+            if (handle)
+                device.destroySemaphore(handle);
+        handles.clear();
+    }
+
+    void destroy_swapchain(vk::Device device, vk::SwapchainKHR& chain) noexcept {
+        if (chain)
+            device.destroySwapchainKHR(chain);
+        chain = nullptr;
     }
 
     void FenceRecipe::Initialize(impl::FenceImpl&, impl::LogicalDeviceImpl&) noexcept {}

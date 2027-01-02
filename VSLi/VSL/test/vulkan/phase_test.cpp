@@ -706,14 +706,17 @@ namespace {
             GTEST_SKIP() << "Graphics queue cannot present";
         auto manager = make_manager();
         const std::weak_ptr parent = surface->data_;
+        const std::weak_ptr native = window->data_->native;
         {
             vsl::Swapchain chain(device, surface, std::nullopt, 64, 48);
             {
                 vsl::DefaultPhase phase(manager, chain);
+                // 取得済みの画像は close 後も返す。次の取得は native 呼び出し前に拒否する。
+                ASSERT_TRUE(window->close());
                 phase.cancel();
                 ASSERT_TRUE(phase.completion().wait());
             }
-            ASSERT_TRUE(window->remove_plugin(surface));
+            EXPECT_THROW((vsl::DefaultPhase(manager, chain)), std::invalid_argument);
             surface.reset();
             chain.images.clear();
             ASSERT_TRUE(chain.data_->wsi);
@@ -721,8 +724,10 @@ namespace {
             EXPECT_FALSE(chain.data_->swap_chain);
         }
         EXPECT_FALSE(parent.expired());
+        EXPECT_FALSE(native.expired());
         manager.wait_idle();
         EXPECT_TRUE(parent.expired());
+        EXPECT_TRUE(native.expired());
     }
 
     TEST_F(PresentPhaseWindowIntegrationTest, PresentUsesAcquiredGenerationEvenAfterAccessorReplacement) {

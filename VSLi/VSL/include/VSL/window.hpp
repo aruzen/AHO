@@ -11,6 +11,9 @@
 #include <string>
 
 namespace VSL_NAMESPACE {
+    namespace impl {
+        struct NativeWindow;
+    }
     namespace window_plugin {
         struct QuietClose;
     }
@@ -33,20 +36,17 @@ namespace VSL_NAMESPACE {
             std::map<unsigned char, std::shared_ptr<Plugin>> plugins;
             std::vector<std::shared_ptr<OnUpdate>> update;
 
-            // void* plugdata = nullptr;
+            // close 後は全 alias から window_handle が空に見える。Surface は native だけを延命できる。
             void* window_handle = nullptr;
             std::string name;
             int width, height;
+            std::shared_ptr<impl::NativeWindow> native;
 
             void destroy();
         };
 
         static std::vector<std::shared_ptr<WindowData>> WINDOWS;
 
-    private:
-        static bool INITED;
-
-    public:
         PureWindow(std::string name, int width = 800, int height = 600);
         PureWindow(std::shared_ptr<WindowData> data_);
         PureWindow(const PureWindow&) = default;
@@ -57,6 +57,8 @@ namespace VSL_NAMESPACE {
 
         static bool Update();
         static bool NoCheckUpdate();
+        // 他スレッドで最後の Surface を解放した後などに、メインスレッドで回収した Window 数を返す。
+        static std::size_t CollectClosedWindows() noexcept;
 
         template<typename T, typename... Args>
         //	requires vsl::concepts::initializer<T, VSL_NAMESPACE::PureWindow::WindowData*, Args&&...>&& std::derived_from<T, VSL_NAMESPACE::PureWindow::Plugin>

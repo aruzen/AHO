@@ -68,11 +68,12 @@ namespace VSL_NAMESPACE::impl {
         std::vector<vk::PhysicalDevice> devices = {};
     };
 
+    struct NativeWindow;
     struct SurfaceImpl {
         std::shared_ptr<VulkanImplAccessor> vulkan;
 
         vk::SurfaceKHR surface;
-        void* window;
+        std::shared_ptr<NativeWindow> window;
 
         ~SurfaceImpl();
     };

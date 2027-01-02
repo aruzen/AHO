@@ -62,7 +62,17 @@ phase.present();
 
 自動破棄で取得・表示の終了が不明なら、使用中の可能性がある native 資源を Device に預ける。初めて WSI に使う各実体で管理領域を一つ確保し、延期時の追加確保を避ける。Swapchain は Surface と内部の表示用 Semaphore も一緒に移す。取得用 Semaphore がない場合は Swapchain 側で取得用 Fence を保持する。
 
-同じ Device の `CommandManager::wait_idle()` は呼び出し前に預けた分を再確認する。待機成功後も取得用 Fence が未通知なら次回へ持ち越す。device lost では回収し、それ以外の待機エラーでは保持を続ける。再確認が行われない場合、未回収資源と Device は互いを保持したまま残る。Surface に対応する OS の Window は引き続き呼び出し側が生存させる。
+同じ Device の `CommandManager::wait_idle()` は呼び出し前に預けた分を再確認する。待機成功後も取得用 Fence が未通知なら次回へ持ち越す。device lost では回収し、それ以外の待機エラーでは保持を続ける。再確認が行われない場合、未回収資源と Device は互いを保持したまま残る。
+
+### Window を閉じた後の Surface
+
+`PureWindow::close()` はその Window を非表示にし、全 alias の `window_handle` を空にして、更新とプラグインの登録を解除する。以後は新しい Swapchain の作成と `DefaultPhase` による新規の画像取得を拒否する。取得済みの画像を返す経路は維持する。
+
+Swapchain の各世代は Device と Surface を保持する。Surface は Instance と native Window を保持し、プラグインを含む WindowData へは戻らない。リサイズ前の画像、回収待ちの Swapchain、外部の Surface などが残っていれば、その Window の破棄だけを延期する。通常の Device の所有だけで各 Window が延命されることはない。AHO の Window のコピーが持つ描画資源も所有者に含む。
+
+Window の作成・更新・close はメインスレッドで行い、同じ Window の取得処理と同期する。[GLFW のスレッドと再入の制約](https://www.glfw.org/docs/latest/intro_guide.html#reentrancy) に従い、最後の参照が別スレッドや VSL の framebuffer コールバックで外れた場合は、メインスレッドの `Update()`、`NoCheckUpdate()` などで回収する。イベントループ終了後に別スレッドで最後の参照を外す場合は、その終了を待ってからメインスレッドで `PureWindow::CollectClosedWindows()` を呼ぶ。戻り値は今回破棄した native Window の数。利用側が独自に登録した GLFW コールバックからは close と回収を直接呼ばない。
+
+最後の native Window の回収時に VSL が GLFW を終了する。`WINDOWS.empty()` は論理的に開いた Window がないことだけを示す。未回収の Window がある状態で利用側から `glfwTerminate()` を呼ばない。公開型のレイアウト変更を含むため利用側も再ビルドする。
 
 ## 検証と既存PRとの分担
 

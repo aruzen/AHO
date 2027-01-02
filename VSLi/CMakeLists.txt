@@ -58,6 +58,7 @@ add_library(VSL STATIC
         VSL/src/lifetime/resource_arena.cpp
         VSL/src/lifetime/descriptor_lifetime.cpp
         VSL/src/lifetime/wsi_retirement.cpp
+        VSL/src/private/VSL/lifetime/native_window.hpp
         VSL/src/private/VSL/lifetime/wsi_retirement.hpp
         VSL/src/private/VSL/lifetime/descriptor_placement.hpp
         VSL/src/private/VSL/lifetime/resource_arena.hpp

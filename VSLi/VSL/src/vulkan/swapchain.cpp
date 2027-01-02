@@ -9,6 +9,7 @@
 #include <VSL/vulkan/command.hpp>
 #include <VSL/operation/image_ops.hpp>
 #include <VSL/lifetime/resource_placement.hpp>
+#include <VSL/lifetime/native_window.hpp>
 #include <VSL/lifetime/direct.hpp>
 #include <VSL/lifetime/wsi_retirement.hpp>
 #include "swapchain_sharing.hpp"
@@ -68,8 +69,10 @@ vk::Extent2D choose_swap_extent(const vk::SurfaceCapabilitiesKHR& capabilities, 
 
 VSL_NAMESPACE::Swapchain::Swapchain(VSL_NAMESPACE::LogicalDeviceAccessor device, std::shared_ptr<Surface> surface, std::optional<VSL_NAMESPACE::SwapchainAccessor> old,
                                     std::optional<int> width, std::optional<int> height, ImageType usage) {
+    if (!surface || !surface->data_ || !surface->data_->surface || !surface->data_->window || surface->data_->window->closed)
+        throw std::invalid_argument("Swapchain requires a live window surface");
     if (old && (!old->data_ || !old->data_->swap_chain || old->data_.owner()->device != device.data_ ||
-                !surface || old->data_->surface != surface->data_))
+                old->data_->surface != surface->data_))
         throw std::invalid_argument("Old swapchain must be valid and use the same device and surface");
     if (!device.data_ || !device.data_->device)
         throw std::invalid_argument("Swapchain requires a device");
@@ -90,7 +93,7 @@ VSL_NAMESPACE::Swapchain::Swapchain(VSL_NAMESPACE::LogicalDeviceAccessor device,
     data_->present_mode = choose_swap_present_mode(swap_chain_support.present_modes);
 
     if (not width.has_value() || not height.has_value())
-        glfwGetFramebufferSize((GLFWwindow*)surface->data_->window,
+        glfwGetFramebufferSize(surface->data_->window->handle,
                                width ? nullptr : &width.emplace(0),
                                height ? nullptr : &height.emplace(0));
     data_->extent = choose_swap_extent(swap_chain_support.capabilities, width.value(), height.value());

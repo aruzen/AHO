@@ -1,4 +1,5 @@
 #include <VSL/window_plugin.hpp>
+#include <VSL/lifetime/native_window.hpp>
 #include <VSL/utils/string.hpp>
 
 #define GLFW_INCLUDE_VULKAN
@@ -28,6 +29,7 @@ bool VSL_NAMESPACE::window_plugin::HookShouldClose::on_update(VSL_NAMESPACE::Pur
 }
 
 void framebuffer_resize_callback(GLFWwindow* window, int width, int height) {
+    const VSL_NAMESPACE::impl::WindowCallbackScope scope;
     for (auto& wd : VSL_NAMESPACE::PureWindow::WINDOWS) {
         if ((GLFWwindow*)wd->window_handle != window)
             continue;

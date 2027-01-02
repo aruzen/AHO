@@ -332,14 +332,6 @@ namespace VSL_NAMESPACE::impl {
         LogicalDeviceImpl& context() const noexcept { return *device; }
     };
 
-    // Bufferの生成要求。単独配置とarenaのslotが同じ値から実体を構築する。
-    struct BufferRequest {
-        size_t size = 0;
-        MemoryType usage = MemoryType::NONE;
-        MemoryProperty properties = MemoryProperty::NONE;
-        SharingMode sharing = SharingMode::EXCLUSIVE;
-    };
-
     // descriptor set layoutの実体。親Deviceは所有単位のheaderが保持し、native資源の破棄はrecipeが行う。
     struct ResourceBindingLayoutImpl {
         explicit ResourceBindingLayoutImpl(std::vector<vk::DescriptorSetLayoutBinding> bindings) noexcept : layout_bindings(std::move(bindings)) {}

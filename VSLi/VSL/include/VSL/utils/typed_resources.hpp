@@ -68,8 +68,8 @@ namespace VSL_NAMESPACE::typed {
         // 配置済みのBufferを受け取り、0で初期化する。storageはRequest(count)で作った実体であること。
         TypedResourceBuffer(impl::BufferRef storage, size_t count)
         requires(contain<property, MemoryProperty::HOST_VISIBLE>());
-        // count個のPayloadを置くBufferの生成要求。
-        static impl::BufferRequest Request(size_t count);
+        // count個のPayloadを置くBufferの生成要求。用途・memory property・共有方式はStorageの型から導出する。
+        static constexpr impl::BufferRequest Request(size_t count);
         TypedResourceBuffer(LogicalDeviceAccessor device, std::span<const Payload> values)
         requires(contain<property, MemoryProperty::HOST_VISIBLE>());
         TypedResourceBuffer(LogicalDeviceAccessor device, const Payload& value)
@@ -204,8 +204,8 @@ namespace VSL_NAMESPACE::typed {
         _buffer.flush(mapped);
     }
     template<typename PayloadTag, graphic_resource::Type kind, MemoryProperty property>
-    impl::BufferRequest TypedResourceBuffer<PayloadTag, kind, property>::Request(size_t count) {
-        return {.size = helper::checked_buffer_array_size<Payload>(count), .usage = USAGE | MemoryType::TRANSFER_DESTINATION, .properties = property};
+    constexpr impl::BufferRequest TypedResourceBuffer<PayloadTag, kind, property>::Request(size_t count) {
+        return impl::buffer_request<Storage>(helper::checked_buffer_array_size<Payload>(count));
     }
     template<typename PayloadTag, graphic_resource::Type kind, MemoryProperty property>
     TypedResourceBuffer<PayloadTag, kind, property>::TypedResourceBuffer(LogicalDeviceAccessor device, std::span<const Payload> values)

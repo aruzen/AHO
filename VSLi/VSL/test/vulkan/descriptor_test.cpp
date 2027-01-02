@@ -57,7 +57,7 @@ namespace {
             storage::footprint_of<Placement::Pool>(), storage::footprint_of<Placement::Set>(), storage::footprint_of<Placement::Set>()});
         static_assert(plan);
         auto builder = lifetime::ArenaBuilder::Create(device.data_, plan->slots).value();
-        const auto output = lifetime::emplace_resource<vsl::operation::BufferRecipe>(builder, 0, {bytes, OutputBuffer::TYPE, OutputBuffer::PROPERTY}).value();
+        const auto output = lifetime::emplace_resource<vsl::operation::BufferRecipe>(builder, 0, vsl::impl::buffer_request<OutputBuffer>(bytes)).value();
         std::vector<vk::DescriptorSetLayoutBinding> schema{
             {.binding = 0, .descriptorType = vk::DescriptorType::eStorageBuffer, .descriptorCount = 1, .stageFlags = vk::ShaderStageFlagBits::eCompute}};
         const auto layout = builder.emplace<Placement::Layout, vsl::operation::BindingLayoutRecipe>(1, std::move(schema)).value();
@@ -385,17 +385,17 @@ namespace {
         const auto image_request = [](vsl::ImageType usage) {
             return vsl::impl::ImageRequest{.usage = usage, .properties = vsl::MemoryProperty::DEVICE_LOCAL, .width = 1, .height = 1, .format = vk::Format::eR8G8B8A8Unorm};
         };
-        const auto upload_key = lifetime::emplace_resource<operation::BufferRecipe>(*builder, 0, {.size = sizeof(TEXEL), .usage = vsl::MemoryType::TRANSFER_SOURCE, .properties = vsl::MemoryProperty::HOST_VISIBLE});
+        const auto upload_key = lifetime::emplace_resource<operation::BufferRecipe>(*builder, 0, vsl::impl::BufferRequest{.size = sizeof(TEXEL), .usage = vsl::MemoryType::TRANSFER_SOURCE, .properties = vsl::MemoryProperty::HOST_VISIBLE});
         ASSERT_TRUE(upload_key);
         const auto stored_key = lifetime::emplace_resource<operation::ImageRecipe>(*builder, 1, image_request(STORAGE | TRANSFER_DST));
         ASSERT_TRUE(stored_key);
         // 単独生成と同じ検査で構築前に拒否し、構築済みのslotは変えない。
-        EXPECT_THROW(lifetime::emplace_resource<operation::ImageRecipe>(*builder, 2, {}), std::invalid_argument);
+        EXPECT_THROW(lifetime::emplace_resource<operation::ImageRecipe>(*builder, 2, vsl::impl::ImageRequest{}), std::invalid_argument);
         EXPECT_EQ(builder->constructed(), 2u);
         const auto sampled_key = lifetime::emplace_resource<operation::ImageRecipe>(*builder, 2, image_request(SAMPLED | TRANSFER_DST));
         ASSERT_TRUE(sampled_key);
-        EXPECT_THROW(lifetime::emplace_resource<operation::SamplerRecipe>(*builder, 3, {static_cast<vsl::SamplingMode>(-1)}), std::invalid_argument);
-        const auto sampler_key = lifetime::emplace_resource<operation::SamplerRecipe>(*builder, 3, {vsl::SamplingMode::NEAREST, vsl::EdgeMode::CLAMP_TO_EDGE});
+        EXPECT_THROW(lifetime::emplace_resource<operation::SamplerRecipe>(*builder, 3, vsl::impl::SamplerRequest{static_cast<vsl::SamplingMode>(-1)}), std::invalid_argument);
+        const auto sampler_key = lifetime::emplace_resource<operation::SamplerRecipe>(*builder, 3, vsl::impl::SamplerRequest{vsl::SamplingMode::NEAREST, vsl::EdgeMode::CLAMP_TO_EDGE});
         ASSERT_TRUE(sampler_key);
         auto arena = std::move(*builder).publish();
         ASSERT_TRUE(arena);

@@ -203,7 +203,11 @@ std::shared_ptr<VSL_NAMESPACE::ResourceUseState> VSL_NAMESPACE::impl::BufferRef:
 VSL_NAMESPACE::impl::BufferRef
 VSL_NAMESPACE::BufferAccessor::MakeBuffer(LogicalDeviceAccessor device, size_t size, MemoryType mem_type,
                                           MemoryProperty mem_property, SharingMode sharing_mode) {
-    return lifetime::make_resource<operation::BufferRecipe>(std::move(device.data_), {.size = size, .usage = mem_type, .properties = mem_property, .sharing = sharing_mode});
+    return MakeStorage(std::move(device), impl::BufferRequest{.size = size, .usage = mem_type, .properties = mem_property, .sharing = sharing_mode});
+}
+
+VSL_NAMESPACE::impl::BufferRef VSL_NAMESPACE::BufferAccessor::MakeStorage(LogicalDeviceAccessor device, const impl::BufferRequest& request) {
+    return lifetime::make_resource<operation::BufferRecipe>(std::move(device.data_), request);
 }
 
 void VSL_NAMESPACE::BufferAccessor::FlushBuffer(LocalBufferHolder& holder, MemoryType, MemoryProperty mem_property, SharingMode) {

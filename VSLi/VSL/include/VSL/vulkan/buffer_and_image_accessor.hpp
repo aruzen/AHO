@@ -187,6 +187,17 @@ namespace VSL_NAMESPACE {
 
     ___VSL_EXPAND_FLAGS_OPERATOR(MemoryType);
 
+    namespace impl {
+        // Bufferの生成要求。単独配置とarenaのslotが同じ値から実体を構築する。
+        // 型付きのBufferはimpl::buffer_requestで型から組み立て、利用者は直接書かない。
+        struct BufferRequest {
+            size_t size = 0;
+            MemoryType usage = MemoryType::NONE;
+            MemoryProperty properties = MemoryProperty::NONE;
+            SharingMode sharing = SharingMode::EXCLUSIVE;
+        };
+    } // namespace impl
+
     struct ImageAccessor;
 
     struct BufferAccessor {
@@ -283,7 +294,7 @@ namespace VSL_NAMESPACE {
         MemoryType get_usage() const;
         MemoryProperty get_memory_properties() const;
 
-        // 親Deviceを持つheaderと実体1つを1回の確保で作る単独配置。
+        // 互換用。値を生成要求へまとめてMakeStorageへ委ねる。
         static impl::BufferRef
         MakeBuffer(VSL_NAMESPACE::LogicalDeviceAccessor device, size_t size, MemoryType mem_type,
                    MemoryProperty mem_property, SharingMode sharing_mode);
@@ -296,6 +307,9 @@ namespace VSL_NAMESPACE {
                 MemoryProperty mem_property, SharingMode sharing_mode);
 
     protected:
+        // 親Deviceを持つheaderと実体1つを1回の確保で作る単独配置。型付きのBufferは型から組み立てた要求を渡す。
+        static impl::BufferRef MakeStorage(VSL_NAMESPACE::LogicalDeviceAccessor device, const impl::BufferRequest& request);
+
         // checked copy は map と invalidate の前に物理世代の使用を検査する。
         LocalBufferHolder map_for_copy();
 

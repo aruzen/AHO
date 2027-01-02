@@ -52,9 +52,8 @@ namespace {
 #ifdef AHO_CONSUMER_STATIC_LAYOUT
         {
             // 固定配置では2つの CPU 側 Impl を1ブロックへ連続配置する。Vulkan のデバイスメモリは Buffer ごとに確保される。
-            constexpr vsl::impl::BufferRequest request{.size = SIZE, .usage = USAGE, .properties = PROPERTIES};
-            auto refs = vsl::typed::StaticBufferPlacement::Place(device, std::array{request, request});
-            const vsl::BufferAccessor first(refs[0]), second(refs[1]);
+            // 用途と memory property は通常の Buffer と同じく型から決まり、利用者はバイト数だけを渡す。
+            const auto [first, second] = vsl::typed::StaticBufferPlacement::Place<HostBuffer, HostBuffer>(device, {SIZE, SIZE});
             // 通常の Buffer と同じ CopyBuffer が固定配置の Buffer を受け取り、送信済みの Work がブロックを保持する。
             phase << vsl::command::CopyBuffer(&source, &first, SIZE)
                   << vsl::command::CopyBuffer(&first, &second, SIZE)

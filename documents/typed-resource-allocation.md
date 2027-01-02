@@ -61,6 +61,27 @@ Bundle resources(context.commands(), context.descriptor_manager(), sizes);
 
 画像の形式、サイズ、使用方法や Sampler の設定は descriptor の型だけでは決まらないため、既存の画像と Sampler は外部入力で接続する。
 
+### Buffer の型と生成引数
+
+通常の `Buffer<usage, property, mode>` と固定配置は、型から用途、要求するメモリ属性、共有方式を取得する。生成時に渡すサイズの単位はバイト。Typed の descriptor では、要素数からバイト数への変換とオーバーフロー検査を先に行う。選択されたメモリが要求以外の属性も持つ場合、構築後の `get_memory_properties()` にはその属性も含まれる。
+
+bundle を使わずに複数の Buffer を同じ寿命で確保する場合も、`VSL::StaticLayout` をリンクする。次の例は頂点用に1,024バイト、インデックス用に512バイトを要求する。
+
+```cpp
+#include <VSL/utils/typed_static_buffers.hpp>
+#include <VSL/vulkan/buffer.hpp>
+
+using Vertex = vsl::Buffer<vsl::MemoryType::VERTEX_BUFFER, vsl::MemoryProperty::HOST_VISIBLE>;
+using Index = vsl::Buffer<vsl::MemoryType::INDEX_BUFFER, vsl::MemoryProperty::HOST_VISIBLE>;
+
+auto [vertices, indices] =
+    vsl::typed::StaticBufferPlacement::Place<Vertex, Index>(device, {1024, 512});
+```
+
+旧入口の `Place(device, requests)` と返された参照からの手動構築を、上記の型指定に置き換える。戻り値は指定順の Buffer を収めたタプル。各 Buffer はブロックを共有所有し、一方だけを残しても両方の実体が生存する。使用状態は Buffer ごとに独立している。寿命が異なる資源は別々に配置する。
+
+生成情報は、異なる用途の Buffer をまとめて扱う内部処理でも使う。CPU 上の slot の大きさは `BufferImpl` の寸法で決まり、Buffer が扱うデータのバイト数には依存しない。Vulkan のデバイスメモリは個別に確保する。
+
 ### descriptor の配置
 
 descriptor manager を省略すると、共有分と各フレーム枠で独立に pool、layout、set を生成する。set のある寿命群ごとに一つの pool を作り、種類別の容量には配列の全要素を数える。同じ Buffer を複数の binding で共有しても descriptor は接続先ごとに必要になる。各群は最大 `graphic_resource::MAX_POOL_SIZE` set。set 番号が疎でも、schema の宣言順に同じ寿命群の set だけを数え、構築先の添字をコンパイル時に決める。

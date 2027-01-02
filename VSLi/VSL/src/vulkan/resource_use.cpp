@@ -69,11 +69,23 @@ namespace VSL_NAMESPACE {
             throw std::logic_error("Resource is in use by another phase");
     }
     void ResourceUseState::mark_used(Completion completion) const {
-        if (!completion || completion.status() != Completion::Status::PENDING)
+        // 登録だけを行い、GPUの完了は照会しない。観測で確定した保持を解放すると、
+        // 前の送信のdeleterが記録途中の呼び出し元のCommandやBufferを代入し得る。
+        const auto& result = completion.data_;
+        if (!result || result->status != Completion::Status::PENDING)
             throw std::logic_error("Resource use requires a recording phase");
-        discard_finished();
-        if (!std::ranges::any_of(_uses, [&](const auto& use) { return use.lock() == completion.data_; }))
-            _uses.push_back(completion.data_);
+
+        // 保存済みの結果で終了が確定したものだけを除き、未観測の送信は次の明示的な観測まで残す。
+        bool registered = false;
+        std::erase_if(_uses, [&](const auto& use) {
+            const auto held = use.lock();
+            if (!held || held->status == Completion::Status::COMPLETE || held->status == Completion::Status::CANCELLED)
+                return true;
+            registered = registered || held == result;
+            return false;
+        });
+        if (!registered)
+            _uses.push_back(result);
     }
     void ResourceUse::record(const CommandBuffer& buffer) const {
         impl::record_buffer_use(buffer, {}, *this);
@@ -98,7 +110,8 @@ namespace VSL_NAMESPACE {
         }
         if (!completion)
             return;
-        if (completion.status() != Completion::Status::PENDING)
+        // 登録の経路ではGPUを照会しない。保存済みの結果だけで記録中かを確かめる。
+        if (completion.data_->status != Completion::Status::PENDING)
             throw std::logic_error("Tracked resources require a recording phase");
 
         // コピーの両端を含めて、検査と保持領域の予約を使用登録より先に済ませる。

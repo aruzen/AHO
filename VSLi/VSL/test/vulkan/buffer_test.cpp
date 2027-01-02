@@ -378,9 +378,11 @@ namespace {
         const auto original = destination.data(sizeof(expected));
         bool reassigned = false;
         auto manager = make_manager();
+        vsl::Completion previous_completion;
         {
             // 元のsourceを使う前回の送信に、解放時に両端を別のBufferへ差し替える所有者を登録する。
             vsl::ComputePhase previous(manager);
+            previous_completion = previous.completion();
             const auto buffer = manager.get_buffer();
             source.backend()->use.mark_used(buffer.completion());
             auto owner = std::shared_ptr<int>(new int(0), [&](const int* value) {
@@ -400,12 +402,17 @@ namespace {
         device.data_->device.waitIdle();
         ASSERT_FALSE(reassigned);
 
-        // 両端の使用登録で前回のWorkが解放され、同期コピーの途中で両端が差し替わる。
+        // 両端の使用登録はGPUを照会しないため、同期コピーの途中で前回のWorkは解放されない。
         ASSERT_TRUE(destination.copy_by_buffer(manager, &source));
-        EXPECT_TRUE(reassigned);
-        // 事前検査した元の両端でコピーし、差し替え先の転送先は変更しない。
+        EXPECT_FALSE(reassigned);
+        EXPECT_EQ(previous_completion.data_->status, vsl::Completion::Status::SUBMITTED);
+        // 元の両端でコピーし、差し替え先の転送先は変更しない。
         EXPECT_EQ(std::memcmp(original.read(sizeof(expected)).data(), expected.data(), sizeof(expected)), 0);
         EXPECT_EQ(std::memcmp(other_destination.data().read(sizeof(untouched)).data(), untouched.data(), sizeof(untouched)), 0);
+
+        // 前回の完了を明示的に確認した時点で保持が解放され、両端が差し替わる。
+        EXPECT_TRUE(previous_completion.wait());
+        EXPECT_TRUE(reassigned);
     }
     TEST_F(BufferVulkanIntegrationTest, DeviceLocalFactoryUploadsThePayloadWithThePublicConstructorOrder) {
         auto manager = make_manager();

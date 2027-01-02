@@ -75,23 +75,17 @@ namespace {
         if (size && (*size > destination->requirement_size - offset || bytes > *size))
             throw std::out_of_range("Buffer copy exceeds destination range");
 
-        // 両端は呼び出し元の可変なメンバを借りている。使用登録で前回のWorkのdeleterが両端を代入し得るため、
-        // 事前検査した実体をここで確定し、両方の所有者を先に保持する。以後はこの参照だけを使う。
-        const auto& from = *source;
-        const auto& to = *destination;
+        // 両端は呼び出し元の可変なメンバを借りている。事前検査した実体をここで確定し、以後はこの参照だけを使う。
+        const auto& source_impl = *source;
+        const auto& destination_impl = *destination;
         VSL_NAMESPACE::impl::ExclusiveSubmission transfer(std::move(manager));
-        {
-            // command::CopyBufferと同じく、両端の所有者と物理状態を専用のWorkに登録してから記録する。
-            const auto buffer = transfer.manager().get_buffer();
-            VSL_NAMESPACE::impl::CompletionRetention retention(buffer, 2);
-            retention.add(source.owner());
-            retention.add(destination.owner());
-            const auto completion = buffer.completion();
-            from.use.mark_used(completion);
-            to.use.mark_used(completion);
-            retention.commit();
-        }
-        VSL_NAMESPACE::operation::record_buffer_copy(transfer.command(), from, to, bytes, 0, offset, host_read);
+        // command::CopyBufferと同じく、両端の所有者と物理状態を専用のWorkに登録してから記録する。
+        // 使用登録はGPUを照会せず、前回のWorkの保持も解放しないため、登録中に両端は代入されない。
+        const VSL_NAMESPACE::ResourceUse untracked{};
+        const VSL_NAMESPACE::impl::BufferUse from{{&source, 1}, untracked};
+        const VSL_NAMESPACE::impl::BufferUse to{{&destination, 1}, untracked};
+        VSL_NAMESPACE::impl::record_buffer_uses(transfer.manager().get_buffer(), {from, to});
+        VSL_NAMESPACE::operation::record_buffer_copy(transfer.command(), source_impl, destination_impl, bytes, 0, offset, host_read);
         transfer.submit_and_wait_queue_idle();
         return true;
     }

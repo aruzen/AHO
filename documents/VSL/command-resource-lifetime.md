@@ -32,6 +32,25 @@ Phase、記録中の context、command ring の送信済み slot が Work を所
 
 `CommandManager::wait_idle()`は、呼び出したmanagerのcommand ringにある送信済みWorkを待機前に控え、全Workの結果を保存してから使用完了の保持を解放します。device lostでは例外を送出しつつ同様に回収し、結果はCANCELLEDにします。その他の待機エラーや、投入の成否を確認できないWorkは保持を続けます。対象は呼び出したmanagerのringと、Deviceへ預けたWorkです。他のmanagerのringや`make_exclusive_buffer()`で作ったringは対象外です。記録中のWorkと、旧互換の`Completion::retain()`・`CommandBuffer::retain()`の保持は、この呼び出しでは解放しません。
 
+## 同期転送の寿命
+
+同期 API でも、送信や待機で例外が発生した時点では GPU の使用終了を確認できない場合があります。次の操作は呼び出し元の Device、queue、command pool を共有し、専用の command buffer と fence を使って一度だけ送信します。
+
+| 操作 | 専用 Work が保持する資源 | 正常に戻る条件 |
+| --- | --- | --- |
+| [Buffer の同期コピー](buffer-transfers.md) | コピー両端の物理世代。同一 arena の別 slot は owner を一つだけ保持 | graphics queue が idle |
+| [ID picking](render-pass-composition.md) | 選択した Image と読み戻し用 Buffer | 描画完了を確認した上で、転送の fence が完了 |
+
+専用の Phase は呼び出し元の command ring を進めず、記録中の Work と取得済みの画像番号を維持します。元の Phase を後で取り消しても、送信済みの同期転送は取り消されません。
+
+同期コピーでは、前回の Work の解放時にユーザーの処理が Buffer を差し替えることがあります。両端の実体を事前に確定し、その所有者を両方保持してから使用登録を始めるため、コピー先は検査時の世代に固定されます。
+
+呼び出しのシグネチャは従来通りです。送信や待機の失敗は通常の Phase と同様に `std::runtime_error` として通知される場合があります。Vulkan-Hpp 固有の例外だけを捕捉している場合は、この例外も処理してください。同期コピーごとに専用の Work と fence を作成します。
+
+記録中の例外では専用の記録を取り消します。送信結果が不明な場合は未送信と決めつけず、専用 ring の破棄時にも使用終了を確認できなければ、Device が Work と native 資源を保持します。後から同じ Device の `CommandManager::wait_idle()` で回収を再試行できます。手動で確保した `make_exclusive_buffer()` に直接 Vulkan の送信を行う場合は、呼び出し側で保持と完了確認を行ってください。
+
+## 完了観測と再利用
+
 保持の解放は、結果・Phase・command ringの状態を公開した後に行います。deleterが観測元のCompletionやFenceHolderを代入・破棄しても、観測を始めた結果とfenceに対して操作を終えます。キャンセルや送信前の失敗でnativeのresetに失敗しても、記録した内容は送信せず、次の記録の前に必ずresetします。
 
 `FenceHolder::reset()`/`reset(index)`/`destroy()`と`CommandBuffer::reset()`/`reset(index)`は、追跡中の送信を先に観測します。終了した送信は結果を保存してから変更し、終了を確認できない送信やPhaseが記録中のslotがあれば、何も変更せずに`std::logic_error`を送出します。全slotを対象にする場合も、全slotを確かめてから変更します。観測自体のエラーは`std::runtime_error`です。

@@ -300,6 +300,23 @@ namespace VSL_NAMESPACE::impl {
         return count;
     }
 
+    void ExclusiveSubmission::submit_and_wait_queue_idle() {
+        const auto completion = submit();
+        // 結果を確定する間、この送信のWorkを所有する。他の送信は対象にしない。
+        const auto work = completion.data_->work.lock();
+        if (!work)
+            throw std::logic_error("Exclusive submission has no work");
+        const auto idle = operation::wait_queue_idle(_phase.manager.data_->graphics_queue);
+        // その他のエラーでは使用の終了を確認できないため、Workを専用ringのslotに残す。
+        if (idle != vk::Result::eSuccess && idle != vk::Result::eErrorDeviceLost)
+            throw std::runtime_error("Exclusive submission queue wait failed: " + vk::to_string(idle));
+        // queueの完了でfenceもsignal済みのため、再照会せずに待機の結果で確定する。device lostは取消として保存する。
+        settle_native(*work, idle);
+        release_completion_resources(*work);
+        if (idle != vk::Result::eSuccess)
+            throw std::runtime_error("Exclusive submission did not complete: " + vk::to_string(idle));
+    }
+
     SubmissionImpl::~SubmissionImpl() {
         if (observed_status)
             *observed_status = status == Completion::Status::PENDING ? Completion::Status::CANCELLED : status;

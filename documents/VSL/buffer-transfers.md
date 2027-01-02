@@ -21,7 +21,9 @@ std::array<std::uint32_t, 2> result{};
 std::memcpy(result.data(), bytes.data(), bytes.size());
 ```
 
-`read()` は必要に応じて非 coherent メモリのキャッシュを invalidate する。返る span はマップ領域を借用する。読み終わるまで holder を保持し、同じ範囲への書き込みと重ねない。生の `mapping.data` を読む場合は呼び出し側で `invalidate()` する。同期コピーは Phase の Work に使用登録しない。別のキューやスレッドから競合する操作は呼び出し側で同期する。
+`read()` は必要に応じて非 coherent メモリのキャッシュを invalidate する。返る span はマップ領域を借用する。読み終わるまで holder を保持し、同じ範囲への書き込みと重ねない。生の `mapping.data` を読む場合は呼び出し側で `invalidate()` する。別のキューやスレッドから競合する操作は呼び出し側で同期する。
+
+同期コピーは内部で[専用の Phase と Work](command-resource-lifetime.md#同期転送の寿命) に転送元と転送先を登録する。呼び出し元が記録中でも、その Phase を送信したり取り消したりしない。同期コピーの完了後も、別の Phase が使用中の Buffer に対する CPU 更新は制限される。
 
 ## 旧 BufferAccessor からの移行
 

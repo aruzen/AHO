@@ -40,4 +40,9 @@ namespace VSL_NAMESPACE::operation {
     // 検査済みのコピーを前後のbarrierとともに記録する。送信・資源保持は行わない。
     void record_buffer_copy(vk::CommandBuffer command, const impl::BufferImpl& source, const impl::BufferImpl& destination,
                             std::size_t bytes, std::size_t source_offset, std::size_t destination_offset, bool host_read);
+    // 検査済みのコピーを初期状態のcommandへ記録してqueueへ送信し、queueがidleになるまで待つ。
+    // commandの確保と寿命、使用状態の登録・資源保持は呼び出し側で行う。Vulkanの失敗はそのまま伝播する。
+    void submit_buffer_copy_and_wait(vk::CommandBuffer command, vk::Queue queue, const impl::BufferImpl& source,
+                                     const impl::BufferImpl& destination, std::size_t bytes, std::size_t source_offset,
+                                     std::size_t destination_offset, bool host_read);
 } // namespace VSL_NAMESPACE::operation

@@ -465,6 +465,20 @@ namespace {
         }
     }
 
+    TEST_F(TypedBundleVulkanIntegrationTest, SynchronousCopyMovesDataBetweenSlotsOfOneStaticOwner) {
+        auto refs = t::StaticBufferPlacement::Place(device, std::array{COPY_REQUEST, COPY_REQUEST});
+        ASSERT_EQ(refs[0].owner(), refs[1].owner());
+        vsl::BufferAccessor source(refs[0]), destination(refs[1]);
+        const std::uint32_t expected = 4321, initial = 8765;
+        source.data().write(std::as_bytes(std::span(&expected, 1)));
+        destination.data().write(std::as_bytes(std::span(&initial, 1)));
+
+        // 配置済みslotも通常のfacadeと同じ同期転送を通り、完了とhost readの可視化まで済ませて戻る。
+        EXPECT_TRUE(destination.copy_by_buffer(make_manager(), &source));
+        EXPECT_EQ(*reinterpret_cast<const std::uint32_t*>(destination.data().read(sizeof(expected)).data()), expected);
+        EXPECT_EQ(*reinterpret_cast<const std::uint32_t*>(source.data().read(sizeof(expected)).data()), expected);
+    }
+
     TEST_F(TypedBundleVulkanIntegrationTest, StaticBlockRollsBackBothCompletedAndPartiallyInitializedSlots) {
         const auto owners = device.data_.use_count();
         auto requests = std::array{COPY_REQUEST, COPY_REQUEST};

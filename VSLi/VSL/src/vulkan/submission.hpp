@@ -1,5 +1,6 @@
 #pragma once
 #include <VSL/vulkan/_pimpls.hpp>
+#include <VSL/vulkan/phase.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -65,6 +66,33 @@ namespace VSL_NAMESPACE::impl {
         void settle_device_idle(vk::Result idle) noexcept;
         // 使用の終了を確認できない送信があれば、変更の前にlogic_errorで拒否する。
         void require_unused(const char* message) const;
+    };
+
+    // 呼び出し元のringとは別の1 slotで記録し、明示的に送信して完了を待つ同期転送。
+    // 親のdevice・queue・command_poolを共有し、専用のcommand bufferを持つ別のmanagerで記録する。
+    // 呼び出し元のring・記録・slot・取得済み画像・Workを変更しないため、記録中の親Phaseと併用できる。
+    // 送信せずに破棄した場合と記録中の例外では、送信せずに取り消す。送信・待機の失敗は例外にし、再送しない。
+    // 使用の終了を確認できないWorkは専用ringのslotに残り、ringの破棄でcommand bufferとpoolごとDeviceへ預ける。
+    class ExclusiveSubmission {
+        ComputePhase _phase;
+
+    public:
+        explicit ExclusiveSubmission(CommandManager parent);
+        ~ExclusiveSubmission();
+        ExclusiveSubmission(const ExclusiveSubmission&) = delete;
+        ExclusiveSubmission& operator=(const ExclusiveSubmission&) = delete;
+        // 記録先の専用manager。Commandの記録と使用状態の登録に使う。
+        CommandManager manager() const { return _phase.manager; }
+        // 記録中のnative command buffer。
+        vk::CommandBuffer command() const;
+        // 送信し、この送信のfenceで完了を待つ。
+        void submit_and_wait();
+        // 送信し、graphics queueの完了を待った結果でこの送信だけを確定する。fenceは重ねて照会しない。
+        // device lostは取消を確定して例外、その他の待機エラーはWorkを未確定のまま例外にする。
+        void submit_and_wait_queue_idle();
+
+    private:
+        Completion submit();
     };
 
     std::shared_ptr<SubmissionWork> make_submission_work(std::shared_ptr<LogicalDeviceImpl> device);

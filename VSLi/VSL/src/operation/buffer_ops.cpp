@@ -161,16 +161,4 @@ namespace VSL_NAMESPACE::operation {
 
         command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, stages, {}, {}, after, {});
     }
-
-    void submit_buffer_copy_and_wait(vk::CommandBuffer command, vk::Queue queue, const impl::BufferImpl& source,
-                                     const impl::BufferImpl& destination, std::size_t bytes, std::size_t source_offset,
-                                     std::size_t destination_offset, bool host_read) {
-        command.begin(vk::CommandBufferBeginInfo{});
-        record_buffer_copy(command, source, destination, bytes, source_offset, destination_offset, host_read);
-        command.end();
-
-        const vk::SubmitInfo submit{.commandBufferCount = 1, .pCommandBuffers = &command};
-        queue.submit(submit);
-        queue.waitIdle();
-    }
 } // namespace VSL_NAMESPACE::operation

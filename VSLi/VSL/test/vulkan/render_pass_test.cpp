@@ -49,11 +49,25 @@ namespace {
         auto ready = sync.create_fence("picking read ready", true);
         const auto buffers = manager.get_buffer().data_;
         ASSERT_EQ(buffers->current_buffer_idx, 0u);
+        const auto image_owners = picking.picking_buffer[1].data_.owner().use_count();
+        // 読み戻しは記録中の親Phaseと併用できる。
+        vsl::ComputePhase parent(manager);
+        const auto recording = buffers->recording_submission;
+        const auto submissions = buffers->submissions;
         // WSIの取得順に依存せず、別画像を取得したフレームの状態を再現する。
         buffers->acquired_image_index = 1;
         EXPECT_EQ(picking.read(manager, ready, 0, 0), 102u);
+        // 親の記録・取得済み画像・Workは変わらず、専用の送信が保持した画像は完了で回収済み。
+        EXPECT_TRUE(buffers->recording);
+        EXPECT_EQ(buffers->recording_submission, recording);
+        EXPECT_EQ(buffers->submissions, submissions);
+        EXPECT_EQ(buffers->acquired_image_index, 1u);
+        EXPECT_TRUE(recording->completion_resources.empty());
+        EXPECT_EQ(picking.picking_buffer[1].data_.owner().use_count(), image_owners);
         buffers->acquired_image_index.reset();
         EXPECT_EQ(picking.read(manager, ready, WIDTH - 1, HEIGHT - 1), 101u);
+        EXPECT_EQ(parent.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
+        EXPECT_TRUE(parent.completion().wait());
     }
 } // namespace
 

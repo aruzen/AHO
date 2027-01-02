@@ -366,3 +366,52 @@ VSL_NAMESPACE::DefaultPhaseStream& VSL_NAMESPACE::DefaultPhaseStream::operator<<
     cmd->invoke(*this, manager.get_pool(), manager.get_buffer(), manager);
     return *this;
 }
+
+namespace VSL_NAMESPACE::impl {
+    namespace {
+        // 親のdevice・queue・command_poolを共有し、専用の1 slot command bufferを持つmanagerを作る。
+        CommandManager make_exclusive_manager(CommandManager parent);
+
+        CommandManager make_exclusive_manager(CommandManager parent) {
+            if (!parent.data_ || !parent.data_->device || !parent.data_->command_pool)
+                throw std::invalid_argument("Command manager is empty");
+            auto buffer = parent.make_exclusive_buffer(1);
+            auto data = std::make_shared<CommandManagerImpl>();
+            data->device = parent.data_->device;
+            data->command_pool = parent.data_->command_pool;
+            data->command_buffer = std::move(buffer.data_);
+            data->graphics_queue = parent.data_->graphics_queue;
+            data->present_queue = parent.data_->present_queue;
+            return CommandManager(std::move(data));
+        }
+    } // namespace
+
+    ExclusiveSubmission::ExclusiveSubmission(CommandManager parent) : _phase(make_exclusive_manager(std::move(parent))) {}
+
+    ExclusiveSubmission::~ExclusiveSubmission() {
+        // Phaseの破棄による自動送信を行わない。送信済み・取消済みでは何もしない。
+        _phase.cancel();
+    }
+
+    vk::CommandBuffer ExclusiveSubmission::command() const {
+        if (_phase.state != ComputePhase::State::WAIT_SUBMIT)
+            throw std::logic_error("Exclusive submission is not recording");
+        return _phase.manager.data_->command_buffer->command_buffers.at(_phase.frame_slot);
+    }
+
+    void ExclusiveSubmission::submit_and_wait() {
+        const auto completion = submit();
+        if (!completion.wait(UINT64_MAX))
+            throw std::runtime_error("Exclusive submission did not complete");
+    }
+
+    Completion ExclusiveSubmission::submit() {
+        if (_phase.state != ComputePhase::State::WAIT_SUBMIT)
+            throw std::logic_error("Exclusive submission is not recording");
+        const auto completion = _phase.completion();
+        // 投入の失敗は例外になり、成否が不明なWorkは専用ringのslotに残る。
+        if (_phase.submit() != ComputePhase::SubmitResult::SUCCESS)
+            throw std::logic_error("Exclusive submission was not submitted");
+        return completion;
+    }
+} // namespace VSL_NAMESPACE::impl

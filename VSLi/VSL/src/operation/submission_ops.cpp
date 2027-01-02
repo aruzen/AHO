@@ -13,6 +13,10 @@ namespace VSL_NAMESPACE::operation {
         return static_cast<vk::Result>(VULKAN_HPP_DEFAULT_DISPATCHER.vkDeviceWaitIdle(static_cast<VkDevice>(device)));
     }
 
+    vk::Result wait_queue_idle(vk::Queue queue) noexcept {
+        return static_cast<vk::Result>(VULKAN_HPP_DEFAULT_DISPATCHER.vkQueueWaitIdle(static_cast<VkQueue>(queue)));
+    }
+
     vk::Result submit_queue(vk::Queue queue, const vk::SubmitInfo& info, vk::Fence fence) noexcept {
         return queue.submit(1, &info, fence);
     }

@@ -3,9 +3,11 @@
 #include <VSL/vulkan/buffer.hpp>
 #include <VSL/vulkan/buffer_and_image_accessor.hpp>
 #include <VSL/vulkan/phase.hpp>
+#include <VSL/vulkan/resource_use.hpp>
 #include <VSL/vulkan/commands/copy_image_to_buffer.hpp>
 #include <VSL/lifetime/resource_placement.hpp>
 #include <VSL/operation/buffer_ops.hpp>
+#include "submission.hpp"
 
 #include <optional>
 #include <source_location>
@@ -40,7 +42,8 @@ namespace {
     void require_copy_endpoints(const VSL_NAMESPACE::impl::BufferRef& source, const VSL_NAMESPACE::impl::BufferRef& destination,
                                 const VSL_NAMESPACE::CommandManager& manager);
     // sourceの全量をdestinationのoffsetへ同期的にコピーする。sizeはholderが許す転送先の上限。
-    // 検査はすべてcommandの確保前に行い、専用command bufferの完了をgraphics queueで待つ。
+    // 検査はすべてcommandの確保前に行う。呼び出し元とは別の1 slotで記録し、graphics queueの完了を待つ。
+    // 両端の所有者と使用状態は専用の送信が保持し、使用の終了を確認できなければ解放しない。
     bool copy_buffer(const VSL_NAMESPACE::impl::BufferRef& source, const VSL_NAMESPACE::impl::BufferRef& destination,
                      VSL_NAMESPACE::CommandManager manager, std::size_t offset = 0, std::optional<std::size_t> size = std::nullopt);
 
@@ -72,9 +75,24 @@ namespace {
         if (size && (*size > destination->requirement_size - offset || bytes > *size))
             throw std::out_of_range("Buffer copy exceeds destination range");
 
-        auto command_buf = manager.make_exclusive_buffer();
-        VSL_NAMESPACE::operation::submit_buffer_copy_and_wait(command_buf.data_->command_buffers[0], manager.data_->graphics_queue,
-                                                              *source, *destination, bytes, 0, offset, host_read);
+        // 両端は呼び出し元の可変なメンバを借りている。使用登録で前回のWorkのdeleterが両端を代入し得るため、
+        // 事前検査した実体をここで確定し、両方の所有者を先に保持する。以後はこの参照だけを使う。
+        const auto& from = *source;
+        const auto& to = *destination;
+        VSL_NAMESPACE::impl::ExclusiveSubmission transfer(std::move(manager));
+        {
+            // command::CopyBufferと同じく、両端の所有者と物理状態を専用のWorkに登録してから記録する。
+            const auto buffer = transfer.manager().get_buffer();
+            VSL_NAMESPACE::impl::CompletionRetention retention(buffer, 2);
+            retention.add(source.owner());
+            retention.add(destination.owner());
+            const auto completion = buffer.completion();
+            from.use.mark_used(completion);
+            to.use.mark_used(completion);
+            retention.commit();
+        }
+        VSL_NAMESPACE::operation::record_buffer_copy(transfer.command(), from, to, bytes, 0, offset, host_read);
+        transfer.submit_and_wait_queue_idle();
         return true;
     }
 } // namespace

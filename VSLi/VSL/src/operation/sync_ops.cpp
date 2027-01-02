@@ -14,7 +14,7 @@ namespace VSL_NAMESPACE::operation {
     bool wait_present_queue(vk::Queue& queue, vk::Device device) noexcept {
         if (!queue)
             return true;
-        auto result = static_cast<vk::Result>(VULKAN_HPP_DEFAULT_DISPATCHER.vkQueueWaitIdle(static_cast<VkQueue>(queue)));
+        auto result = wait_queue_idle(queue);
         if (result != vk::Result::eSuccess && result != vk::Result::eErrorDeviceLost)
             result = wait_device_idle(device);
         if (result != vk::Result::eSuccess && result != vk::Result::eErrorDeviceLost)

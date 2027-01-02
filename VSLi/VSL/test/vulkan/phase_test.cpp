@@ -562,6 +562,73 @@ namespace {
         EXPECT_EQ(pool.owner().use_count(), 1);
     }
 
+    TEST_F(PhaseCompletionVulkanIntegrationTest, ExclusiveSubmissionUsesItsOwnRingWithoutChangingTheRecordingParent) {
+        auto manager = make_manager();
+        const auto ring = manager.get_buffer().data_;
+        // 親の状態の詳細はBufferの同期転送のテストで確かめ、ここでは記録中の親と併用できることだけを見る。
+        VSL_NAMESPACE::ComputePhase parent(manager);
+        const auto recording = ring->recording_submission;
+
+        // 送信せずに終えた場合と記録中の例外では、送信せずに取り消して保持を解放する。
+        for (const bool thrown : {false, true}) {
+            SCOPED_TRACE(thrown);
+            std::weak_ptr<int> held;
+            VSL_NAMESPACE::Completion cancelled;
+            const auto record = [&] {
+                VSL_NAMESPACE::impl::ExclusiveSubmission transfer(manager);
+                auto owner = std::make_shared<int>(0);
+                held = owner;
+                VSL_NAMESPACE::impl::retain_until_completion(transfer.manager().get_buffer(), owner);
+                owner.reset();
+                cancelled = transfer.manager().get_buffer().completion();
+                if (thrown)
+                    throw std::runtime_error("Recording failed");
+            };
+            if (thrown)
+                EXPECT_THROW(record(), std::runtime_error);
+            else
+                record();
+            EXPECT_EQ(cancelled.status(), Status::CANCELLED);
+            EXPECT_TRUE(held.expired());
+        }
+
+        // 送信したWorkは、親と同じdevice・queue・poolを使う専用ringのslotが所有する。
+        {
+            VSL_NAMESPACE::impl::ExclusiveSubmission transfer(manager);
+            auto exclusive = transfer.manager();
+            EXPECT_NE(exclusive.data_, manager.data_);
+            EXPECT_EQ(exclusive.data_->device, manager.data_->device);
+            EXPECT_EQ(exclusive.data_->command_pool, manager.data_->command_pool);
+            EXPECT_EQ(exclusive.data_->graphics_queue, manager.data_->graphics_queue);
+            const auto exclusive_ring = exclusive.data_->command_buffer;
+            EXPECT_NE(exclusive_ring, ring);
+            EXPECT_EQ(exclusive_ring->command_buffers.size(), 1u);
+            std::weak_ptr<int> held;
+            {
+                auto owner = std::make_shared<int>(0);
+                held = owner;
+                VSL_NAMESPACE::impl::retain_until_completion(exclusive.get_buffer(), owner);
+            }
+            // submitの前に、所有者を保持するのは専用のWorkだけになっている。
+            ASSERT_FALSE(held.expired());
+            const auto submitted = exclusive.get_buffer().completion();
+            transfer.submit_and_wait();
+            // 完了を確定した時点で、親とは独立に保持を回収する。
+            EXPECT_EQ(submitted.status(), Status::COMPLETE);
+            EXPECT_TRUE(held.expired());
+            ASSERT_EQ(exclusive_ring->submissions.size(), 1u);
+            EXPECT_EQ(exclusive_ring->submissions.front(), submitted.data_->work.lock());
+            // 送信済みの記録は再送しない。
+            EXPECT_THROW(transfer.submit_and_wait(), std::logic_error);
+            EXPECT_THROW(transfer.submit_and_wait_queue_idle(), std::logic_error);
+        }
+
+        // 親の記録はその後も送信できる。
+        EXPECT_EQ(ring->recording_submission, recording);
+        EXPECT_EQ(parent.submit(), VSL_NAMESPACE::ComputePhase::SubmitResult::SUCCESS);
+        EXPECT_TRUE(parent.completion().wait());
+    }
+
     TEST_F(PhaseCompletionVulkanIntegrationTest, RecordingWhoseNativeResetFailedIsNotReusedAsACommand) {
         const auto native = device.data_->device;
         // RESET_COMMAND_BUFFERを持たないpoolでは、個別のresetを検証layerが拒否して失敗を返す。

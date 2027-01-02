@@ -6,6 +6,7 @@
 #include <VSL/vulkan/image.hpp>
 #include <VSL/vulkan/commands/image_readback.hpp>
 #include "image_format.hpp"
+#include "submission.hpp"
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
@@ -174,17 +175,13 @@ namespace VSL_NAMESPACE {
         auto image = picking_buffer.at(index);
         (void)command::ImageReadback::Describe(image, ImageLayout::COLOR_ATTACHMENT_OPTIMAL, {x, y, 1, 1});
         StagingBuffer<MemoryType::TRANSFER_DESTINATION> destination(LogicalDeviceAccessor{data_.owner()->device}, sizeof(std::uint32_t));
-        auto buffer = manager.make_exclusive_buffer(1);
-        auto native = buffer.data_->command_buffers.front();
-        auto device = data_.owner()->device->device;
-        auto fence = device.createFenceUnique({});
-        native.begin(vk::CommandBufferBeginInfo{});
+        // 呼び出し元の記録とは別の1 slotで記録し、画像とstagingの保持はその送信に任せる。
+        // queue全体ではなく、この送信の完了を待ってから読み戻す。
+        impl::ExclusiveSubmission transfer(std::move(manager));
+        auto recording = transfer.manager();
         command::ImageReadback(&destination, image, ImageLayout::COLOR_ATTACHMENT_OPTIMAL, {x, y, 1, 1})
-            .invoke(manager.get_pool(), buffer, manager);
-        native.end();
-        manager.data_->graphics_queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &native}, *fence);
-        if (device.waitForFences(*fence, true, UINT64_MAX) != vk::Result::eSuccess)
-            throw std::runtime_error("Picking transfer did not complete");
+            .invoke(recording.get_pool(), recording.get_buffer(), recording);
+        transfer.submit_and_wait();
         auto mapped = destination.data(sizeof(std::uint32_t));
         std::uint32_t id;
         std::memcpy(&id, mapped.data, sizeof(id));

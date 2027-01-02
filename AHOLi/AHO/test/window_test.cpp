@@ -115,6 +115,29 @@ namespace {
         EXPECT_EQ(calls, 2);
     }
 
+    TEST_F(AHOWindowVulkanIntegration, RetiredImageKeepsOnlyItsWindowAliveAcrossResizeAndClose) {
+        ASSERT_NO_THROW(start_engine());
+        auto& first = *engine->boot_window;
+        aho::Window second("independent surface", 240, 160, *engine);
+        ASSERT_EQ(first.engine.data(), second.engine.data());
+        const std::weak_ptr native = second.data_->native;
+        const std::weak_ptr surface = second.data2->surface->data_;
+        const std::weak_ptr previous = second.data2->swapchain.data_.owner();
+        auto image = second.data2->swapchain.images.at(0);
+        ASSERT_TRUE(second.resize(320, 240));
+        const std::weak_ptr current = second.data2->swapchain.data_.owner();
+        ASSERT_TRUE(second.close());
+        EXPECT_TRUE(current.expired());
+        EXPECT_FALSE(previous.expired());
+        EXPECT_FALSE(surface.expired());
+        EXPECT_FALSE(native.expired());
+        image.data_ = {};
+        EXPECT_TRUE(previous.expired());
+        EXPECT_TRUE(surface.expired());
+        EXPECT_TRUE(native.expired());
+        EXPECT_TRUE(first.resize(480, 320));
+    }
+
     TEST_F(AHOWindowVulkanIntegration, ClosedWindowRejectsRecreationAndResize) {
         ASSERT_NO_THROW(start_engine());
         auto& window = *engine->boot_window;

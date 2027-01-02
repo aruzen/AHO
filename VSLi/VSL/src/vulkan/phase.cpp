@@ -1,5 +1,6 @@
 #include "submission.hpp"
 #include <VSL/lifetime/wsi_retirement.hpp>
+#include <VSL/lifetime/native_window.hpp>
 #include <VSL/operation/submission_ops.hpp>
 #include <VSL/operation/sync_ops.hpp>
 #include <VSL/vulkan/phase.hpp>
@@ -209,6 +210,9 @@ namespace VSL_NAMESPACE {
         if (!swapchain.data_ || !swapchain.data_->swap_chain ||
             swapchain.data_.owner()->device != manager.data_->device)
             throw std::invalid_argument("A swapchain is required");
+        const auto& surface = swapchain.data_->surface;
+        if (!surface || !surface->window || surface->window->closed)
+            throw std::invalid_argument("Cannot acquire an image for a closed window");
         auto buffers = manager.data_->command_buffer;
         if (buffers->recording)
             throw std::logic_error("A phase is already recording");

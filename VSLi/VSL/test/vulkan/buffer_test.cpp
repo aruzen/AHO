@@ -276,26 +276,32 @@ namespace {
         auto manager = make_manager();
         auto mapping = destination.data(sizeof(payload), 3 * sizeof(std::uint32_t));
         EXPECT_TRUE(mapping.copy_by_buffer(manager, &source));
-        {
-            auto phase = manager.start_phase<vsl::ComputePhase>();
-            vk::MemoryBarrier visible{.srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eHostRead};
-            auto commands = manager.get_buffer();
-            commands.data_->command_buffers[commands.get_current_buffer_idx()].pipelineBarrier(
-                vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost, {}, visible, {}, {});
-            ASSERT_EQ(phase.submit(), vsl::ComputePhase::SubmitResult::SUCCESS);
-            ASSERT_TRUE(phase.completion().wait());
-        }
+
+        // 同期コピーは完了とhost readの可視化まで済ませて戻る。
         const std::array<std::uint32_t, 8> expected{10, 20, 30, 101, 102, 60, 70, 80};
-        auto contents = destination.data();
-        contents.invalidate(sizeof(expected));
-        EXPECT_EQ(std::memcmp(contents.data, expected.data(), sizeof(expected)), 0);
+        EXPECT_EQ(std::memcmp(destination.data().read(sizeof(expected)).data(), expected.data(), sizeof(expected)), 0);
     }
-    TEST_F(BufferVulkanIntegrationTest, BufferTransferRejectsNullSourceAndOverlappingStorage) {
+    TEST_F(BufferVulkanIntegrationTest, BufferTransferRejectsNullOwnerlessAndOverlappingEndpoints) {
         HostBuffer buffer(device, std::size_t{16});
         auto alias = buffer;
         auto manager = make_manager();
         EXPECT_THROW(buffer.copy_by_buffer(manager, nullptr), std::invalid_argument);
         EXPECT_THROW(buffer.copy_by_buffer(manager, &alias), std::invalid_argument);
+
+        // 所有単位のない参照は、転送元・転送先・holderのいずれでも親Deviceを読む前に拒否する。
+        vsl::BufferAccessor ownerless{vsl::impl::BufferRef{*alias.backend(), nullptr}};
+        HostBuffer other(device, std::size_t{16});
+        vsl::BufferAccessor::LocalBufferHolder ownerless_view(&ownerless, std::size_t{16}, 0);
+        EXPECT_THROW(other.copy_by_buffer(manager, &ownerless), std::invalid_argument);
+        EXPECT_THROW(ownerless.copy_by_buffer(manager, &other), std::invalid_argument);
+        EXPECT_THROW(ownerless_view.copy_by_buffer(manager, &other), std::invalid_argument);
+    }
+    TEST_F(BufferVulkanIntegrationTest, MappedBufferTransferRejectsItsOwnNativeBufferAtANonZeroOffset) {
+        // 両用途を持つbufferで、同じnative bufferの拒否が範囲検査のout_of_rangeより先に働くことを確かめる。
+        vsl::Buffer<vsl::MemoryType::TRANSFER_SOURCE | vsl::MemoryType::TRANSFER_DESTINATION, vsl::MemoryProperty::HOST_VISIBLE> buffer(device, std::size_t{16});
+        auto tail = buffer.data(std::size_t{12}, 4);
+        auto manager = make_manager();
+        EXPECT_THROW(tail.copy_by_buffer(manager, &buffer), std::invalid_argument);
     }
     TEST_F(BufferVulkanIntegrationTest, BufferTransferRejectsBuffersWithoutTransferUsage) {
         vsl::Buffer<vsl::MemoryType::UNIFORM_BUFFER, vsl::MemoryProperty::HOST_VISIBLE> uniform(device, std::size_t{16});
@@ -305,24 +311,21 @@ namespace {
         EXPECT_THROW(uniform.copy_by_buffer(manager, &transfer), std::invalid_argument);
     }
     TEST_F(BufferVulkanIntegrationTest, SuccessfulBufferTransferReturnsTrue) {
-        std::array<std::uint32_t, 2> expected{47, 53};
-        HostBuffer source(device, expected), destination(device, sizeof(expected));
+        const std::array<std::uint32_t, 2> expected{47, 53};
+        const std::array<std::uint32_t, 2> replacement{59, 61};
+        HostBuffer source(device, expected), next(device, replacement);
         auto manager = make_manager();
-        EXPECT_TRUE(destination.copy_by_buffer(manager, &source));
-        {
-            auto phase = manager.start_phase<vsl::ComputePhase>();
-            vk::MemoryBarrier host_visibility{};
-            host_visibility.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
-            host_visibility.dstAccessMask = vk::AccessFlagBits::eHostRead;
-            auto commands = manager.get_buffer();
-            commands.data_->command_buffers[commands.get_current_buffer_idx()].pipelineBarrier(
-                vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost, {}, host_visibility, {}, {});
-        }
-        device.data_->device.waitIdle();
-        auto mapped = destination.data(sizeof(expected));
-        EXPECT_EQ(std::memcmp(mapped.data, expected.data(), sizeof(expected)), 0);
-        EXPECT_TRUE(mapped.copy_by_buffer(manager, &source));
-        EXPECT_EQ(std::memcmp(mapped.data, expected.data(), sizeof(expected)), 0);
+        auto mapped = [&] {
+            HostBuffer destination(device, sizeof(expected));
+            EXPECT_TRUE(destination.copy_by_buffer(manager, &source));
+            EXPECT_EQ(std::memcmp(destination.data().read(sizeof(expected)).data(), expected.data(), sizeof(expected)), 0);
+            return destination.data(sizeof(expected));
+        }();
+
+        // 元のfacadeを解放した後も、holderが保持する実体で読み戻しと二度目の転送ができる。
+        EXPECT_EQ(std::memcmp(mapped.read(sizeof(expected)).data(), expected.data(), sizeof(expected)), 0);
+        EXPECT_TRUE(mapped.copy_by_buffer(manager, &next));
+        EXPECT_EQ(std::memcmp(mapped.read(sizeof(replacement)).data(), replacement.data(), sizeof(replacement)), 0);
     }
     TEST_F(BufferVulkanIntegrationTest, DeviceLocalFactoryUploadsThePayloadWithThePublicConstructorOrder) {
         auto manager = make_manager();

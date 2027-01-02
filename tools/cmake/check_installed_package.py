@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""install先を移動し、依存を別prefixへ分離してAHO::AHOLiだけの利用を検証する。"""
+"""install先を移動し、依存を別prefixへ分離してAHO::AHOLiだけの利用を検証する。--gpuでGPU転送と描画も検証する。"""
 
 import argparse
+import os
 from pathlib import Path
 import re
 import shutil
@@ -9,14 +10,44 @@ import subprocess
 import tempfile
 
 
+ROOT = Path(__file__).resolve().parents[2]
+
+
 def run(*arguments):
     subprocess.run(arguments, check=True)
+
+
+def copy_gpu_sources(work):
+    """consumerとTypedサンプルを一時領域へ写し、開発ツリーを参照せずにビルドできるようにする。"""
+    source = work / 'consumer-source'
+    shutil.copytree(ROOT / 'tools/cmake/consumer', source)
+    shutil.copytree(ROOT / 'AHOLi/AHO/examples/typed', source / 'typed')
+    return source
+
+
+def normalize_path_text(text):
+    """Ninjaのエスケープを戻し、区切りを/へ揃える。Windowsでは大文字小文字も区別しない。"""
+    text = re.sub(r'\$([ :$])', r'\1', text.replace('$\n', '')).replace('\\', '/')
+    return text.casefold() if os.name == 'nt' else text
+
+
+def check_isolated(consumer, build, cache):
+    """生成したビルド規則に製品のソース・private include・ビルド成果物のディレクトリが無いことを確かめる。"""
+    text = normalize_path_text((consumer / 'build.ninja').read_text())
+    sources = {ROOT} | ({Path(cache['CMAKE_HOME_DIRECTORY'])} if cache.get('CMAKE_HOME_DIRECTORY') else set())
+    forbidden = [source / name for source in sources for name in ('AHOLi', 'VSLi', 'tools')]
+    forbidden += [build / name for name in ('AHOLi', 'VSLi', 'lib')]
+    for path in forbidden:
+        if re.search(re.escape(normalize_path_text(str(path))) + r'(?=[/"\'\s]|$)', text, re.MULTILINE):
+            raise RuntimeError(f'GPU consumerが開発ツリーを参照しています: {path}')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--cmake-arg', action='append', default=[])
+    parser.add_argument('--gpu', action='store_true',
+                        help='GPUのBuffer転送とTypedサンプルの--verifyも、一時領域へ写したソースからビルドして実行する')
     args = parser.parse_args()
     build = args.build_dir.resolve()
     cache = {}
@@ -44,14 +75,17 @@ def main():
                 raise RuntimeError(f'開発ディレクトリがexportに残っています: {export}')
 
     prefixes = [str(relocated), str(dependency), cache.get('CMAKE_PREFIX_PATH', '')]
-    source = Path(__file__).resolve().parent / 'consumer'
+    source = copy_gpu_sources(work) if args.gpu else Path(__file__).resolve().parent / 'consumer'
     consumer = work / 'consumer'
     layout = cache.get('VSL_STATIC_LAYOUT', 'OFF')
-    options = [f'-DCMAKE_PREFIX_PATH={";".join(prefixes)}', f'-DCHECK_STATIC_LAYOUT={layout}']
+    options = [f'-DCMAKE_PREFIX_PATH={";".join(prefixes)}', f'-DCHECK_STATIC_LAYOUT={layout}',
+               f'-DCHECK_GPU={"ON" if args.gpu else "OFF"}']
     for name in ('CMAKE_CXX_COMPILER', 'CMAKE_BUILD_TYPE', 'CMAKE_OSX_SYSROOT', 'CMAKE_OSX_ARCHITECTURES'):
         if cache.get(name):
             options.append(f'-D{name}={cache[name]}')
     run('cmake', '-S', str(source), '-B', str(consumer), '-G', 'Ninja', *options, *args.cmake_arg)
+    if args.gpu:
+        check_isolated(consumer, build, cache)
     run('cmake', '--build', str(consumer), '--parallel', '2')
     run('ctest', '--test-dir', str(consumer), '--output-on-failure')
     if layout == 'ON':

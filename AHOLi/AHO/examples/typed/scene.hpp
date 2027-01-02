@@ -2,6 +2,9 @@
 #include <AHO/drawer/draw_phase.hpp>
 #include <VSL/utils/typed_batch.hpp>
 #include <VSL/utils/typed_resource_bundle.hpp>
+#ifdef AHO_TYPED_STATIC_LAYOUT
+#include <VSL/utils/typed_static_buffers.hpp>
+#endif
 #include <filesystem>
 
 namespace typed_example {
@@ -33,7 +36,13 @@ namespace typed_example {
     using Resources = t::ResourceSchema<Set, PaletteSet>;
     using Allocation = t::ResourceAllocationSchema<Resources, t::BufferAllocation<0, 0>,
                                                    t::BufferAllocation<1, 0, t::FixedElements<1>, t::ResourceScope::SHARED>>;
+#ifdef AHO_TYPED_STATIC_LAYOUT
+    // VSL::StaticLayout の寸法で、各 frame と共有資源の BufferImpl を1ブロックずつ固定配置する。descriptor は別の arena に置く。
+    using Bundle = t::TypedResourceBundle<Allocation, t::StaticBufferPlacement>;
+#else
+    // manager を省略すると、各 frame と共有資源の寿命群ごとに Buffer と descriptor を1つの arena へ動的に同居させる。
     using Bundle = t::TypedResourceBundle<Allocation>;
+#endif
     using Pushes = t::PushSchema<t::PushRange<TransformLayout, vsl::ShaderFlag::VERTEX>>;
     using Pipeline = t::TypedGraphicsPipeline<Input, Resources, Pushes>;
 

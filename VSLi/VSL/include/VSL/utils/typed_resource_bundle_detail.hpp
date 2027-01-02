@@ -254,7 +254,7 @@ namespace VSL_NAMESPACE::typed {
                         descriptors.place(device, {}, LAYOUTS);
                 }
                 if constexpr (std::same_as<Placement, StaticPlacement>)
-                    return Placement::PlaceBundle(device, requests, storage.block);
+                    return Placement::PlaceBundle(device, requests, &storage.block);
                 else
                     return Placement::Place(device, requests);
             }();

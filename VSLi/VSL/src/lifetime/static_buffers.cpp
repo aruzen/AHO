@@ -17,7 +17,7 @@ namespace VSL_NAMESPACE::lifetime::detail {
     template<class Layout, class Request>
     void SlotOperations<Layout, Request>::Initialize(impl::ResourceHeader& header, std::byte* address, const Request& request) {
         using R = SlotRecipe<Request>;
-        static_assert(ResourceRecipe<R> && std::same_as<Impl, typename R::Impl>);
+        static_assert(ResourceRecipe<R, Request> && std::same_as<Impl, typename R::Impl>);
         static_assert(Layout::SIZE == sizeof(Impl) && Layout::ALIGNMENT == alignof(Impl));
         R::Validate(request);
         construct_with<Impl, R>(address, header.context(), request);

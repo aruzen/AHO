@@ -84,6 +84,16 @@ namespace VSL_NAMESPACE {
         using Buffer<TYPE, PROPERTY, MODE>::Buffer;
     };
 
+    // 用途・memory property・共有方式を型に持ち、配置済みの実体から構築できる通常のBuffer。StagingBufferなどの派生型を含む。
+    template<typename B>
+    concept buffer_facade = std::derived_from<B, Buffer<B::TYPE, B::PROPERTY, B::MODE>> && std::constructible_from<B, impl::BufferRef>;
+
+    namespace impl {
+        // 型の用途・memory property・共有方式とバイト数から生成要求を組み立てる。配列のバイト数は呼び出し側で検査する。
+        template<buffer_facade B>
+        constexpr BufferRequest buffer_request(size_t bytes) noexcept;
+    } // namespace impl
+
     template<typename Buffer, typename T>
     Buffer make_buffer(LogicalDeviceAccessor device, CommandManager manager, T& t);
 
@@ -102,6 +112,13 @@ namespace VSL_NAMESPACE {
         template<typename T>
         void uncheck_copy_with_shift_offset(void* data, size_t& offset, const T& t);
     } // namespace helper
+
+    namespace impl {
+        template<buffer_facade B>
+        constexpr BufferRequest buffer_request(size_t bytes) noexcept {
+            return {.size = bytes, .usage = B::TYPE, .properties = B::PROPERTY, .sharing = B::MODE};
+        }
+    } // namespace impl
 
     template<typename Buffer, typename T>
     Buffer make_buffer(LogicalDeviceAccessor device, T& t, std::optional<CommandManager> manager) {
@@ -279,7 +296,7 @@ namespace VSL_NAMESPACE {
 
     template<VSL_NAMESPACE::MemoryType mem_type, VSL_NAMESPACE::MemoryProperty mem_property, VSL_NAMESPACE::SharingMode sharing_mode>
     VSL_NAMESPACE::Buffer<mem_type, mem_property, sharing_mode>::Buffer(LogicalDeviceAccessor device, size_t size, std::optional<CommandManager> manager)
-        : BufferAccessor(MakeBuffer(device, size, mem_type, mem_property, sharing_mode)) {}
+        : BufferAccessor(MakeStorage(device, impl::buffer_request<Buffer>(size))) {}
 
     template<MemoryType mem_type, MemoryProperty mem_property, SharingMode sharing_mode>
     VSL_NAMESPACE::Buffer<mem_type, mem_property, sharing_mode>::Buffer(impl::BufferRef storage) : BufferAccessor(std::move(storage)) {
@@ -293,7 +310,7 @@ namespace VSL_NAMESPACE {
     template<typename T>
     requires(!std::is_integral_v<T>) && (VSL_NAMESPACE::contain<mem_property, MemoryProperty::HOST_VISIBLE>())
     Buffer<mem_type, mem_property, sharing_mode>::Buffer(LogicalDeviceAccessor device, T t)
-        : BufferAccessor(MakeBuffer(device, sizeof(T), mem_type, mem_property, sharing_mode)) {
+        : BufferAccessor(MakeStorage(device, impl::buffer_request<Buffer>(sizeof(T)))) {
         this->copy(t);
     }
 
@@ -301,7 +318,7 @@ namespace VSL_NAMESPACE {
     template<typename T>
     requires(!std::is_integral_v<T>) && (!VSL_NAMESPACE::contain<mem_property, MemoryProperty::HOST_VISIBLE>())
     Buffer<mem_type, mem_property, sharing_mode>::Buffer(LogicalDeviceAccessor device, CommandManager manager, T t)
-        : BufferAccessor(MakeBuffer(device, sizeof(T), mem_type, mem_property, sharing_mode)) {
+        : BufferAccessor(MakeStorage(device, impl::buffer_request<Buffer>(sizeof(T)))) {
         StagingBuffer<> staging_buffer(device, sizeof(T));
         staging_buffer.copy(t);
         this->copy_by_buffer(manager, &staging_buffer);
@@ -311,7 +328,7 @@ namespace VSL_NAMESPACE {
     template<typename T>
     requires(VSL_NAMESPACE::contain<mem_property, MemoryProperty::HOST_VISIBLE>())
     Buffer<mem_type, mem_property, sharing_mode>::Buffer(LogicalDeviceAccessor device, T* t, size_t size)
-        : BufferAccessor(MakeBuffer(device, helper::checked_buffer_array_size<T>(size), mem_type, mem_property, sharing_mode)) {
+        : BufferAccessor(MakeStorage(device, impl::buffer_request<Buffer>(helper::checked_buffer_array_size<T>(size)))) {
         this->copy(t, size);
     }
 
@@ -319,7 +336,7 @@ namespace VSL_NAMESPACE {
     template<typename T>
     requires(!VSL_NAMESPACE::contain<mem_property, MemoryProperty::HOST_VISIBLE>())
     Buffer<mem_type, mem_property, sharing_mode>::Buffer(LogicalDeviceAccessor device, CommandManager manager, T* t, size_t size)
-        : BufferAccessor(MakeBuffer(device, helper::checked_buffer_array_size<T>(size), mem_type, mem_property, sharing_mode)) {
+        : BufferAccessor(MakeStorage(device, impl::buffer_request<Buffer>(helper::checked_buffer_array_size<T>(size)))) {
         const auto bytes = this->requested_size();
         StagingBuffer<> staging_buffer(device, bytes);
         {

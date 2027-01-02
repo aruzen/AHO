@@ -18,9 +18,10 @@ int main() {
     } catch (const std::invalid_argument&) {
         // 空 Device は構築前に拒否される。
     }
-    // 公開ヘッダーだけで生成入口をインスタンス化し、GPU がなくてもリンクと空 Device の拒否を検証する。
+    // 公開ヘッダーだけで型付きの生成入口をインスタンス化し、GPU がなくてもリンクと空 Device の拒否を検証する。
     try {
-        vsl::typed::StaticBufferPlacement::Place({}, std::array<vsl::impl::BufferRequest, 2>{});
+        using Host = vsl::Buffer<vsl::MemoryType::TRANSFER_SOURCE, vsl::MemoryProperty::HOST_VISIBLE>;
+        vsl::typed::StaticBufferPlacement::Place<Host, Host>({}, {16, 16});
     } catch (const std::invalid_argument&) {
         return 0;
     }

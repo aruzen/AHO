@@ -142,7 +142,7 @@ VSL_NAMESPACE::Swapchain::Swapchain(VSL_NAMESPACE::LogicalDeviceAccessor device,
     requests.reserve(data_->swap_chain_images.size());
     for (const auto image : data_->swap_chain_images)
         requests.push_back({.image = image, .swapchain = data_, .usage = usage, .width = data_->swap_chain_extent.width, .height = data_->swap_chain_extent.height, .format = data_->swap_chain_image_format});
-    auto placed_images = lifetime::place_resources<operation::SwapchainImageRecipe>(device.data_, requests);
+    auto placed_images = lifetime::place_resources<operation::SwapchainImageRecipe>(device.data_, std::span<const impl::SwapchainImageRequest>(requests));
     images.resize(placed_images.size());
     for (size_t i = 0; i < placed_images.size(); i++)
         images[i].data_ = std::move(placed_images[i]);

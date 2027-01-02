@@ -6,23 +6,20 @@
 // 公開facadeと寿命管理から独立したBufferのnative操作。
 // 親ownerはたどらず、引数で渡したDeviceを使う。引数の検査・親の設定・資源保持は呼び出し側で行う。
 namespace VSL_NAMESPACE::operation {
-    // lifetime::construct_with/destroy_withへ渡すBufferのrecipe。contextは親Device。
+    // lifetime::construct_with/destroy_withへ渡すBufferのrecipe。contextは親Device。生成入力はimpl::BufferRequest。
     // 実体はsize・usage・要求properties・sharingを設定した状態で構築しておく。
     // Finalizeは部分初期化の状態からも呼ばれ、作成済みのnative資源だけを回収する。
     struct BufferRecipe {
         using Impl = impl::BufferImpl;
         using Ref = impl::BufferRef;
-        using Request = impl::BufferRequest;
         // size 0とusageなしを拒否する。
-        static void Validate(const Request& request);
+        static void Validate(const impl::BufferRequest& request);
+        // 実体の値からnative Buffer・device memoryを作成して結合し、propertiesを選択したmemory typeの値へ置き換える。
+        // 例外時は作成済みのhandleを実体に残し、Finalizeで回収する。
         static void Initialize(impl::BufferImpl& value, impl::LogicalDeviceImpl& device);
         static void Finalize(impl::BufferImpl& value, impl::LogicalDeviceImpl& device) noexcept;
     };
 
-    // native Buffer・device memoryを作成して結合する。
-    // 例外時は作成済みのhandleをtargetに残し、所有側の破棄で回収する。
-    void initialize_buffer(impl::BufferImpl& target, impl::LogicalDeviceImpl& device, std::size_t size,
-                           MemoryType mem_type, MemoryProperty mem_property, SharingMode sharing_mode);
     // mapを解除し、native Buffer・device memoryを破棄してhandleを空にする。
     void destroy_buffer(vk::Device device, impl::BufferImpl& target) noexcept;
 

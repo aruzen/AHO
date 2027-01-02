@@ -2,6 +2,7 @@
 #include <VSL/utils/typed_compute.hpp>
 #include "support/vulkan_fixture.hpp"
 #ifdef VSL_TEST_STATIC_BUFFERS
+#include <VSL/storage/buffer_impl.hpp>
 #include <VSL/utils/typed_static_buffers.hpp>
 #include <VSL/vulkan/commands/copy_buffer.hpp>
 #include <VSL/vulkan/commands/image_upload.hpp>
@@ -19,6 +20,25 @@ namespace {
                                                    t::BufferAllocation<2, 1, t::FixedElements<1>, t::ResourceScope::SHARED>,
                                                    t::BufferAllocation<2, 3, t::RuntimeElements>,
                                                    t::BufferAllocation<5, 0, t::FixedElements<1>, t::ResourceScope::SHARED>>;
+    using HostCopy = vsl::Buffer<vsl::MemoryType::TRANSFER_SOURCE | vsl::MemoryType::TRANSFER_DESTINATION, vsl::MemoryProperty::HOST_VISIBLE>;
+
+    // 生成要求は型から導出し、派生型と Typed の記録 Buffer も同じ関数を通る。
+    using ConcurrentStaging = vsl::StagingBuffer<vsl::MemoryType::STORAGE_BUFFER, vsl::MemoryProperty::NONE, vsl::SharingMode::CONCURRENT>;
+    constexpr auto CONCURRENT_REQUEST = vsl::impl::buffer_request<ConcurrentStaging>(12);
+    static_assert(CONCURRENT_REQUEST.size == 12 && CONCURRENT_REQUEST.usage == (vsl::MemoryType::TRANSFER_SOURCE | vsl::MemoryType::STORAGE_BUFFER) &&
+                  CONCURRENT_REQUEST.properties == (vsl::MemoryProperty::HOST_COHERENT | vsl::MemoryProperty::HOST_VISIBLE) &&
+                  CONCURRENT_REQUEST.sharing == vsl::SharingMode::CONCURRENT);
+    constexpr auto TYPED_REQUEST = t::TypedStorageBuffer<std::uint32_t>::Request(3);
+    static_assert(TYPED_REQUEST.size == 12 && TYPED_REQUEST.usage == (vsl::MemoryType::STORAGE_BUFFER | vsl::MemoryType::TRANSFER_DESTINATION) &&
+                  TYPED_REQUEST.properties == (vsl::MemoryProperty::HOST_VISIBLE | vsl::MemoryProperty::HOST_COHERENT) &&
+                  TYPED_REQUEST.sharing == vsl::SharingMode::EXCLUSIVE);
+    // 配置済みの実体から構築できない派生型は、型を持っていても対象にしない。
+    struct SizedOnly : HostCopy {
+        using HostCopy::HostCopy;
+        explicit SizedOnly(vsl::impl::BufferRef) = delete;
+    };
+    static_assert(vsl::buffer_facade<ConcurrentStaging> && !vsl::buffer_facade<SizedOnly> && !vsl::buffer_facade<vsl::BufferAccessor> &&
+                  !vsl::buffer_facade<t::TypedStorageBuffer<std::uint32_t>>);
 #ifdef VSL_TEST_STATIC_BUFFERS
     namespace fixed = vsl::lifetime::detail;
     using MixedPlan = fixed::FixedPlan<fixed::BufferSlot, fixed::ImageSlot, fixed::SamplerSlot, fixed::BufferSlot>;
@@ -26,6 +46,18 @@ namespace {
     template<class Block>
     concept BorrowFirst = requires(Block&& block) { std::forward<Block>(block).template at<0>(); };
     static_assert(BorrowFirst<MixedBlock&> && !BorrowFirst<MixedBlock>);
+
+    // 型付きの固定配置は1件以上の通常の Buffer だけを受け取り、生の生成要求を受け取らない。
+    template<class... Buffers>
+    concept TypedPlaceable = requires(const vsl::LogicalDeviceAccessor& device, const std::array<size_t, sizeof...(Buffers)>& bytes) {
+        t::StaticBufferPlacement::Place<Buffers...>(device, bytes);
+    };
+    template<class Requests>
+    concept RawPlaceable = requires(const vsl::LogicalDeviceAccessor& device, const Requests& requests) { t::StaticBufferPlacement::Place(device, requests); };
+    static_assert(TypedPlaceable<HostCopy, ConcurrentStaging>);
+    static_assert(!TypedPlaceable<> && !TypedPlaceable<HostCopy&> && !TypedPlaceable<SizedOnly> && !TypedPlaceable<vsl::BufferAccessor> &&
+                  !TypedPlaceable<t::TypedStorageBuffer<std::uint32_t>>);
+    static_assert(!RawPlaceable<std::array<vsl::impl::BufferRequest, 2>>);
 
     template<class Schema>
     using TestBundle = t::TypedResourceBundle<Schema, t::StaticBufferPlacement>;
@@ -248,9 +280,8 @@ namespace {
     }
 
 #ifdef VSL_TEST_STATIC_BUFFERS
-    constexpr vsl::impl::BufferRequest COPY_REQUEST{.size = 4,
-                                                    .usage = vsl::MemoryType::TRANSFER_SOURCE | vsl::MemoryType::TRANSFER_DESTINATION,
-                                                    .properties = vsl::MemoryProperty::HOST_VISIBLE};
+    // 低レベルの FixedBlock へ直接渡す要求も型から作る。
+    constexpr auto COPY_REQUEST = vsl::impl::buffer_request<HostCopy>(4);
 
     TEST_F(TypedBundleVulkanIntegrationTest, MixedStaticBlockResolvesTypedOffsetsAndRollsBackInReverseOrder) {
         const vsl::impl::ImageRequest image{.usage = vsl::ImageType::SAMPLED, .properties = vsl::MemoryProperty::DEVICE_LOCAL, .width = 1, .height = 1, .format = vk::Format::eR8G8B8A8Unorm};
@@ -405,9 +436,11 @@ namespace {
         EXPECT_FALSE(input.backend().backend().use_state()->busy());
     }
 
-    TEST_F(TypedBundleVulkanIntegrationTest, CopiesBetweenDirectAndStaticStorageUseOneOwnerPerBlock) {
-        using Direct = vsl::Buffer<COPY_REQUEST.usage, COPY_REQUEST.properties>;
-        Direct input(device, 4), output(device, 4);
+    TEST_F(TypedBundleVulkanIntegrationTest, TypedPlacementSharesOneBlockAcrossBufferTypesAndCopiesThroughIt) {
+        using Upload = vsl::StagingBuffer<vsl::MemoryType::TRANSFER_DESTINATION>;
+        using Shared = vsl::Buffer<vsl::MemoryType::STORAGE_BUFFER | vsl::MemoryType::TRANSFER_SOURCE | vsl::MemoryType::TRANSFER_DESTINATION,
+                                   vsl::MemoryProperty::HOST_VISIBLE, vsl::SharingMode::CONCURRENT>;
+        HostCopy input(device, 4), output(device, 4);
         const std::uint32_t expected = 1234;
         input.data().write(std::as_bytes(std::span(&expected, 1)));
         auto manager = make_manager();
@@ -416,12 +449,23 @@ namespace {
         const auto before = work->completion_resources.size();
         std::weak_ptr<void> block;
         {
-            auto refs = t::StaticBufferPlacement::Place(device, std::array{COPY_REQUEST, COPY_REQUEST});
-            block = refs[0].owner();
-            vsl::BufferAccessor first(refs[0]), second(refs[1]);
+            auto placed = t::StaticBufferPlacement::Place<Upload, Shared>(device, {4, 16});
+            static_assert(std::same_as<decltype(placed), std::tuple<Upload, Shared>>);
+            auto& [first, second] = placed;
+            block = first.backend().owner();
+            // 用途・サイズ・共有方式の異なる別々の実体が、1つの所有単位を共有する。
+            EXPECT_EQ(first.backend().owner(), second.backend().owner());
+            EXPECT_NE(first.backend().get(), second.backend().get());
+            EXPECT_EQ(first.requested_size(), 4u);
+            EXPECT_EQ(second.requested_size(), 16u);
+            EXPECT_EQ(first.get_usage(), Upload::TYPE);
+            EXPECT_EQ(second.get_usage(), Shared::TYPE);
+            EXPECT_TRUE(vsl::contain(first.get_memory_properties(), Upload::PROPERTY));
+            EXPECT_EQ(first.backend()->sharing, vsl::SharingMode::EXCLUSIVE);
+            EXPECT_EQ(second.backend()->sharing, vsl::SharingMode::CONCURRENT);
             phase << vsl::command::CopyBuffer(&input, &first, 4)
-                  << vsl::command::CopyBuffer(&first, &second, 4)
-                  << vsl::command::CopyBuffer(&second, &output, 4, 0, 0, true);
+                  << vsl::command::CopyBuffer(&first, &second, 4, 0, 12)
+                  << vsl::command::CopyBuffer(&second, &output, 4, 12, 0, true);
         }
         EXPECT_EQ(work->completion_resources.size(), before + 3);
         EXPECT_FALSE(block.expired());
@@ -440,13 +484,12 @@ namespace {
             std::weak_ptr<vsl::impl::ResourceHeader> owner;
             {
                 auto command = [&] {
-                    auto refs = t::StaticBufferPlacement::Place(device, std::array{COPY_REQUEST, COPY_REQUEST});
-                    owner = refs[0].owner();
-                    EXPECT_EQ(refs[0].owner(), refs[1].owner());
-                    const auto first = reinterpret_cast<std::uintptr_t>(refs[0].get());
+                    const auto [source, destination] = t::StaticBufferPlacement::Place<HostCopy, HostCopy>(device, {4, 4});
+                    owner = source.backend().owner();
+                    EXPECT_EQ(source.backend().owner(), destination.backend().owner());
+                    const auto first = reinterpret_cast<std::uintptr_t>(source.backend().get());
                     EXPECT_EQ(first % Layout::ALIGNMENT, 0u);
-                    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(refs[1].get()), first + Layout::SIZE);
-                    vsl::BufferAccessor source(refs[0]), destination(refs[1]);
+                    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(destination.backend().get()), first + Layout::SIZE);
                     return vsl::command::CopyBuffer(&source, &destination, 4);
                 }();
                 ASSERT_FALSE(owner.expired());
@@ -466,9 +509,8 @@ namespace {
     }
 
     TEST_F(TypedBundleVulkanIntegrationTest, SynchronousCopyMovesDataBetweenSlotsOfOneStaticOwner) {
-        auto refs = t::StaticBufferPlacement::Place(device, std::array{COPY_REQUEST, COPY_REQUEST});
-        ASSERT_EQ(refs[0].owner(), refs[1].owner());
-        vsl::BufferAccessor source(refs[0]), destination(refs[1]);
+        auto [source, destination] = t::StaticBufferPlacement::Place<HostCopy, HostCopy>(device, {4, 4});
+        ASSERT_EQ(source.backend().owner(), destination.backend().owner());
         const std::uint32_t expected = 4321, initial = 8765;
         source.data().write(std::as_bytes(std::span(&expected, 1)));
         destination.data().write(std::as_bytes(std::span(&initial, 1)));
@@ -480,18 +522,16 @@ namespace {
     }
 
     TEST_F(TypedBundleVulkanIntegrationTest, StaticBlockRollsBackBothCompletedAndPartiallyInitializedSlots) {
+        using Lazy = vsl::Buffer<HostCopy::TYPE, vsl::MemoryProperty::HOST_VISIBLE | vsl::MemoryProperty::LAZILY_ALLOCATED>;
         const auto owners = device.data_.use_count();
-        auto requests = std::array{COPY_REQUEST, COPY_REQUEST};
-        requests[1].size = 0;
-        EXPECT_THROW(t::StaticBufferPlacement::Place(device, requests), std::invalid_argument);
+        EXPECT_THROW((t::StaticBufferPlacement::Place<HostCopy, HostCopy>(device, {4, 0})), std::invalid_argument);
         EXPECT_EQ(device.data_.use_count(), owners);
 
         // 2 個目の vkCreateBuffer 成功後に memory type の選択で失敗させる。
-        requests[1] = COPY_REQUEST;
-        requests[1].properties = vsl::MemoryProperty::HOST_VISIBLE | vsl::MemoryProperty::LAZILY_ALLOCATED;
-        EXPECT_THROW(t::StaticBufferPlacement::Place(device, requests), vsl::exceptions::RuntimeException);
+        EXPECT_THROW((t::StaticBufferPlacement::Place<HostCopy, Lazy>(device, {4, 4})), vsl::exceptions::RuntimeException);
         EXPECT_EQ(device.data_.use_count(), owners);
-        EXPECT_NO_THROW(t::StaticBufferPlacement::Place(device, std::array{COPY_REQUEST, COPY_REQUEST}));
+        // 失敗後も同じ Device で作り直せる。
+        EXPECT_NO_THROW((t::StaticBufferPlacement::Place<HostCopy, HostCopy>(device, {4, 4})));
     }
 #endif
 

@@ -38,26 +38,17 @@ namespace VSL_NAMESPACE::operation {
         }
     } // namespace
 
-    void BufferRecipe::Validate(const Request& request) {
+    void BufferRecipe::Validate(const impl::BufferRequest& request) {
         if (!request.size || request.usage == MemoryType::NONE)
             throw std::invalid_argument("Buffer requires positive size and usage");
     }
 
     void BufferRecipe::Initialize(impl::BufferImpl& value, impl::LogicalDeviceImpl& device) {
-        initialize_buffer(value, device, value.requirement_size, value.usage, value.properties, value.sharing);
-    }
-
-    void BufferRecipe::Finalize(impl::BufferImpl& value, impl::LogicalDeviceImpl& device) noexcept {
-        destroy_buffer(device.device, value);
-    }
-
-    void initialize_buffer(impl::BufferImpl& target, impl::LogicalDeviceImpl& device, std::size_t size,
-                           MemoryType mem_type, MemoryProperty mem_property, SharingMode sharing_mode) {
-        target.usage = mem_type;
-        target.requirement_size = size;
-        vk::BufferCreateInfo info{.size = size, .usage = vk::BufferUsageFlags{static_cast<unsigned int>(mem_type)}, .sharingMode = static_cast<vk::SharingMode>(sharing_mode)};
+        vk::BufferCreateInfo info{.size = value.requirement_size,
+                                  .usage = vk::BufferUsageFlags{static_cast<unsigned int>(value.usage)},
+                                  .sharingMode = static_cast<vk::SharingMode>(value.sharing)};
         const std::uint32_t families[] = {device.graphics_family, device.present_family};
-        if (sharing_mode == SharingMode::CONCURRENT) {
+        if (value.sharing == SharingMode::CONCURRENT) {
             if (families[0] == families[1])
                 info.sharingMode = vk::SharingMode::eExclusive;
             else {
@@ -65,17 +56,22 @@ namespace VSL_NAMESPACE::operation {
                 info.pQueueFamilyIndices = families;
             }
         }
-        target.buffer = device.device.createBuffer(info);
-        const auto requirements = device.device.getBufferMemoryRequirements(target.buffer);
+        value.buffer = device.device.createBuffer(info);
+        const auto requirements = device.device.getBufferMemoryRequirements(value.buffer);
         const auto properties = device.parent_device->device.getMemoryProperties();
-        const auto selected = select_memory_type(properties, requirements.memoryTypeBits, mem_property);
+        // 要求値で選び、以後は選択したmemory typeの値を保持する。
+        const auto selected = select_memory_type(properties, requirements.memoryTypeBits, value.properties);
         if (!selected)
             throw exceptions::RuntimeException("MemoryTypeNotFound", "No memory type satisfies the buffer requirements");
-        target.properties = static_cast<MemoryProperty>(static_cast<unsigned int>(properties.memoryTypes[*selected].propertyFlags));
-        target.allocated_size = requirements.size;
-        target.atom_size = device.parent_device->device.getProperties().limits.nonCoherentAtomSize;
-        target.device_mem = device.device.allocateMemory({.allocationSize = requirements.size, .memoryTypeIndex = *selected});
-        device.device.bindBufferMemory(target.buffer, target.device_mem, 0);
+        value.properties = static_cast<MemoryProperty>(static_cast<unsigned int>(properties.memoryTypes[*selected].propertyFlags));
+        value.allocated_size = requirements.size;
+        value.atom_size = device.parent_device->device.getProperties().limits.nonCoherentAtomSize;
+        value.device_mem = device.device.allocateMemory({.allocationSize = requirements.size, .memoryTypeIndex = *selected});
+        device.device.bindBufferMemory(value.buffer, value.device_mem, 0);
+    }
+
+    void BufferRecipe::Finalize(impl::BufferImpl& value, impl::LogicalDeviceImpl& device) noexcept {
+        destroy_buffer(device.device, value);
     }
 
     void destroy_buffer(vk::Device device, impl::BufferImpl& target) noexcept {

@@ -28,6 +28,13 @@ namespace {
     static_assert(!BorrowHeader<lifetime::ArenaBuilder> && !BorrowHeader<lifetime::PublishedArena>);
     static_assert(ExportBuffer<lifetime::SlotKey<vsl::impl::BufferImpl>> && !ExportBuffer<vsl::impl::BufferImpl>);
 
+    // recipe は生成入力の型を入れ子で公開しなくてよい。入力は検査と構築ができる型で決まる。
+    template<class R>
+    concept NestedRequest = requires { typename R::Request; };
+    static_assert(!NestedRequest<vsl::operation::BufferRecipe>);
+    static_assert(lifetime::ResourceRecipe<vsl::operation::BufferRecipe, vsl::impl::BufferRequest>);
+    static_assert(!lifetime::ResourceRecipe<vsl::operation::BufferRecipe, vsl::impl::ImageRequest>);
+
     class BufferArenaVulkanIntegrationTest : public vsl_test::VulkanIntegrationTest {
         bool validate_vulkan() const override;
     };
@@ -41,9 +48,7 @@ namespace {
         std::optional<lifetime::SlotKey<vsl::impl::BufferImpl>> first, second;
     };
 
-    constexpr vsl::impl::BufferRequest REQUEST{.size = 4,
-                                               .usage = vsl::MemoryType::TRANSFER_SOURCE | vsl::MemoryType::TRANSFER_DESTINATION,
-                                               .properties = vsl::MemoryProperty::HOST_VISIBLE};
+    constexpr auto REQUEST = vsl::impl::buffer_request<Native>(4);
 
     std::array<storage::Slot, 2> two_buffer_plan();
     TwoBuffers make_two_buffers(const vsl::LogicalDeviceAccessor& device);
@@ -213,7 +218,7 @@ namespace {
         ASSERT_TRUE(builder);
         ASSERT_TRUE(lifetime::emplace_resource<vsl::operation::BufferRecipe>(*builder, 0, REQUEST));
         // 不正な要求は構築前に拒否し、構築済みのslotは残る。
-        EXPECT_THROW(lifetime::emplace_resource<vsl::operation::BufferRecipe>(*builder, 1, {.size = 0, .usage = REQUEST.usage}), std::invalid_argument);
+        EXPECT_THROW(lifetime::emplace_resource<vsl::operation::BufferRecipe>(*builder, 1, vsl::impl::BufferRequest{.size = 0, .usage = REQUEST.usage}), std::invalid_argument);
         EXPECT_EQ(builder->constructed(), 1u);
         EXPECT_EQ(lifetime::emplace_resource<vsl::operation::BufferRecipe>(*builder, 0, REQUEST).error(), lifetime::LifetimeError::ALREADY_CONSTRUCTED);
         EXPECT_EQ(std::move(*builder).publish().error(), lifetime::LifetimeError::INCOMPLETE);

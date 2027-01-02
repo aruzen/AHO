@@ -2,6 +2,7 @@
 #include <VSL/utils/static_layout.hpp>
 #include <VSL/utils/typed_resource_bundle_detail.hpp>
 #include <VSL/vulkan/_pimpls.hpp>
+#include <VSL/vulkan/buffer.hpp>
 
 #include <algorithm>
 #include <array>
@@ -131,24 +132,31 @@ namespace VSL_NAMESPACE::typed {
             template<class Schema, class Set, ResourceScope scope>
             static void ConnectBlock(ResourceUseGroup::FixedRecording& recording, const BufferBlock& block);
 
+            // storageを渡したときだけ、記録用にブロックの所有単位とslot数を残す。
             template<size_t count>
-            static auto PlaceBundle(const LogicalDeviceAccessor& device, const std::array<impl::BufferRequest, count>& requests, BufferBlock& storage);
+            static auto PlaceBundle(const LogicalDeviceAccessor& device, const std::array<impl::BufferRequest, count>& requests, BufferBlock* storage = nullptr);
             template<class Schema, class Set>
             static void Connect(ResourceUseGroup& use, const BufferBlock& frame, const BufferBlock& shared);
 
         public:
-            template<size_t count>
-            static auto Place(const LogicalDeviceAccessor& device, const std::array<impl::BufferRequest, count>& requests);
+            // 各Bufferの型から用途・memory property・共有方式を導出し、bytesの順に1つの固定ブロックへ置く。
+            // 戻り値は全て同じ所有単位を共有する。途中の失敗は構築済みのslotを逆順に戻して再送出する。
+            template<buffer_facade... Buffers>
+            requires(sizeof...(Buffers) > 0)
+            static std::tuple<Buffers...> Place(const LogicalDeviceAccessor& device, const std::array<size_t, sizeof...(Buffers)>& bytes);
         };
 
-        template<size_t count>
-        auto StaticPlacement::Place(const LogicalDeviceAccessor& device, const std::array<impl::BufferRequest, count>& requests) {
-            BufferBlock storage;
-            return PlaceBundle(device, requests, storage);
+        template<buffer_facade... Buffers>
+        requires(sizeof...(Buffers) > 0)
+        std::tuple<Buffers...> StaticPlacement::Place(const LogicalDeviceAccessor& device, const std::array<size_t, sizeof...(Buffers)>& bytes) {
+            return [&]<size_t... indices>(std::index_sequence<indices...>) {
+                auto refs = PlaceBundle(device, std::array{impl::buffer_request<Buffers>(bytes[indices])...});
+                return std::tuple<Buffers...>(std::move(refs[indices])...);
+            }(std::index_sequence_for<Buffers...>{});
         }
 
         template<size_t count>
-        auto StaticPlacement::PlaceBundle(const LogicalDeviceAccessor& device, const std::array<impl::BufferRequest, count>& requests, BufferBlock& storage) {
+        auto StaticPlacement::PlaceBundle(const LogicalDeviceAccessor& device, const std::array<impl::BufferRequest, count>& requests, BufferBlock* storage) {
             if constexpr (count == 0)
                 return std::array<impl::BufferRef, 0>{};
             else
@@ -156,8 +164,10 @@ namespace VSL_NAMESPACE::typed {
                     using Block = lifetime::detail::FixedBlock<Slot<indices>...>;
                     auto block = std::make_shared<Block>(impl::ResourceHeader{device.data_}, requests[indices]...);
                     const std::shared_ptr<impl::ResourceHeader> owner(block, &block->header());
-                    storage._owner = block;
-                    storage._count = count;
+                    if (storage) {
+                        storage->_owner = block;
+                        storage->_count = count;
+                    }
                     return std::array<impl::BufferRef, count>{impl::BufferRef(block->template at<indices>(), owner)...};
                 }(std::make_index_sequence<count>{});
         }

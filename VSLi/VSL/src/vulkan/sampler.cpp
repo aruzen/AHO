@@ -11,5 +11,5 @@
 #include <utility>
 
 VSL_NAMESPACE::Sampler::Sampler(LogicalDeviceAccessor device, VSL_NAMESPACE::SamplingMode sampling, VSL_NAMESPACE::EdgeMode edge) {
-    data_ = lifetime::make_resource<operation::SamplerRecipe>(std::move(device.data_), {sampling, edge});
+    data_ = lifetime::make_resource<operation::SamplerRecipe>(std::move(device.data_), impl::SamplerRequest{sampling, edge});
 }

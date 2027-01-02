@@ -237,6 +237,105 @@ namespace {
         }
     }
 
+    TEST_F(PhaseCompletionVulkanIntegrationTest, SubmitResultDecidesTheStatusAndReleaseOfCompletionResources) {
+        const auto native = device.data_->device;
+        struct Outcome {
+            vk::Result submit;
+            Use use;
+            Status status;
+            bool released;
+        };
+        int released = 0;
+        for (const auto& outcome : std::array{Outcome{vk::Result::eErrorOutOfHostMemory, Use::NOT_SUBMITTED, Status::CANCELLED, true},
+                                              Outcome{vk::Result::eErrorOutOfDeviceMemory, Use::NOT_SUBMITTED, Status::CANCELLED, true},
+                                              Outcome{vk::Result::eErrorDeviceLost, Use::LOST, Status::CANCELLED, true},
+                                              Outcome{vk::Result::eErrorUnknown, Use::UNKNOWN, Status::SUBMITTED, false},
+                                              Outcome{vk::Result::eSuccess, Use::IN_FLIGHT, Status::SUBMITTED, false}}) {
+            SCOPED_TRACE(vk::to_string(outcome.submit));
+            released = 0;
+            auto work = VSL_NAMESPACE::impl::make_submission_work(device.data_);
+            // 破棄時の確認が停止しないよう、投入済みはsignal済み、成否不明は未signalの実fenceにする。
+            const auto flags = outcome.use == Use::IN_FLIGHT ? vk::FenceCreateFlags(vk::FenceCreateFlagBits::eSignaled) : vk::FenceCreateFlags{};
+            work->owned_fence = std::make_shared<vk::UniqueFence>(native.createFenceUnique(vk::FenceCreateInfo{.flags = flags}));
+            work->fence = **work->owned_fence;
+            work->completion_resources.emplace_back(new int(0), [&released](int* value) {
+                delete value;
+                ++released;
+            });
+            const auto use = VSL_NAMESPACE::impl::submitted_use(outcome.submit);
+            EXPECT_EQ(use, outcome.use);
+            VSL_NAMESPACE::impl::save_submit_result(*work, use);
+            VSL_NAMESPACE::impl::release_completion_resources(*work);
+            EXPECT_EQ(work->use, outcome.use);
+            EXPECT_EQ(work->result->status, outcome.status);
+            EXPECT_EQ(released, outcome.released ? 1 : 0);
+            EXPECT_EQ(work->completion_resources.empty(), outcome.released);
+            // 使用中のWorkは破棄時に終了を確定してから、一度だけ回収する。
+            work.reset();
+            EXPECT_EQ(released, 1);
+        }
+    }
+
+    TEST_F(PhaseCompletionVulkanIntegrationTest, FailedDeviceIdleKeepsUnsettledWorkUntilItsEndIsSettledOnce) {
+        const auto native = device.data_->device;
+        // 保持の回収を数える。Workより長く生存させる。
+        int released = 0;
+        const auto make_work = [&](vk::Result submit, vk::FenceCreateFlags flags) {
+            auto work = VSL_NAMESPACE::impl::make_submission_work(device.data_);
+            work->owned_fence = std::make_shared<vk::UniqueFence>(native.createFenceUnique(vk::FenceCreateInfo{.flags = flags}));
+            work->fence = **work->owned_fence;
+            work->completion_resources.emplace_back(new int(0), [&released](int* value) {
+                delete value;
+                ++released;
+            });
+            VSL_NAMESPACE::impl::save_submit_result(*work, VSL_NAMESPACE::impl::submitted_use(submit));
+            return work;
+        };
+        // 投入済みはsignal済みのfence、成否不明は投入されなかった未signalのfenceにする。
+        auto in_flight = make_work(vk::Result::eSuccess, vk::FenceCreateFlagBits::eSignaled);
+        auto unknown = make_work(vk::Result::eErrorUnknown, {});
+        const auto add_both = [&](VSL_NAMESPACE::impl::SubmissionSnapshot& snapshot) {
+            snapshot.add(in_flight);
+            snapshot.add(unknown);
+        };
+        {
+            VSL_NAMESPACE::impl::SubmissionSnapshot failed;
+            add_both(failed);
+            failed.settle_device_idle(vk::Result::eErrorOutOfHostMemory);
+            EXPECT_THROW(failed.require_unused("Submission is still in use"), std::logic_error);
+        }
+        // idleの失敗では使用の終了を確定せず、状態と保持を残す。
+        EXPECT_EQ(in_flight->use, Use::IN_FLIGHT);
+        EXPECT_EQ(unknown->use, Use::UNKNOWN);
+        EXPECT_EQ(in_flight->result->status, Status::SUBMITTED);
+        EXPECT_EQ(unknown->result->status, Status::SUBMITTED);
+        EXPECT_EQ(released, 0);
+        {
+            VSL_NAMESPACE::impl::SubmissionSnapshot settled;
+            add_both(settled);
+            settled.settle_device_idle(vk::Result::eSuccess);
+            EXPECT_NO_THROW(settled.require_unused("Submission is still in use"));
+            // 結果を先に確定し、保持はsnapshotの破棄で解放する。
+            EXPECT_EQ(in_flight->use, Use::IDLE);
+            EXPECT_EQ(unknown->use, Use::NOT_SUBMITTED);
+            EXPECT_EQ(in_flight->result->status, Status::COMPLETE);
+            EXPECT_EQ(unknown->result->status, Status::CANCELLED);
+            EXPECT_EQ(released, 0);
+        }
+        EXPECT_EQ(released, 2);
+        // 確定後の再確認・解放・破棄では、重ねて回収しない。
+        {
+            VSL_NAMESPACE::impl::SubmissionSnapshot again;
+            add_both(again);
+            again.settle_device_idle(vk::Result::eSuccess);
+        }
+        VSL_NAMESPACE::impl::release_completion_resources(*in_flight);
+        VSL_NAMESPACE::impl::release_completion_resources(*unknown);
+        in_flight.reset();
+        unknown.reset();
+        EXPECT_EQ(released, 2);
+    }
+
     TEST_F(PhaseCompletionVulkanIntegrationTest, SubmittedWorkRetainsItsWaitAndSignalSemaphores) {
         auto manager = make_manager();
         // 寿命の検証に失敗しても使用中のハンドルを破棄しないよう、別の参照を保持する。

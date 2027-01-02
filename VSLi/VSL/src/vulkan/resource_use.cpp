@@ -7,6 +7,72 @@
 #include <stdexcept>
 
 namespace VSL_NAMESPACE {
+    namespace {
+        using UseList = std::vector<std::weak_ptr<impl::SubmissionImpl>>;
+
+        // 保存済みの結果が送信済みの使用を、一覧の外で所有して観測する。
+        // 観測で解放した保持のdeleterが一覧へ再入しても、一覧の要素・iterator・終端を参照しない。
+        // 一覧の多くは空か1件のため、2件目から動的に確保する。
+        class SubmittedUses {
+            std::shared_ptr<impl::SubmissionImpl> _first;
+            std::vector<std::shared_ptr<impl::SubmissionImpl>> _rest;
+
+        public:
+            // 保存済みの結果が送信済みの使用を1回の走査で集め、未送信の使用があればtrueを返す。
+            // 未送信の使用があっても、残りの送信済みの使用は集め続ける。GPUは照会しない。
+            bool add(const UseList& uses);
+            // 集めた送信を順に観測し、visitがfalseを返した時点で止める。観測のエラーはそのまま伝える。
+            template<class Visit>
+            bool observe(Visit&& visit) const;
+        };
+
+        // 保存済みの結果で終了が確定した使用を一覧から外す。GPUは照会しない。
+        void discard_terminal(UseList& uses) noexcept;
+        // 全状態で共有するタイムアウトの残り。
+        std::uint64_t remaining(std::chrono::steady_clock::time_point start, std::uint64_t timeout) noexcept;
+
+        bool SubmittedUses::add(const UseList& uses) {
+            bool pending = false;
+            for (const auto& use : uses) {
+                auto held = use.lock();
+                if (!held)
+                    continue;
+                pending = pending || held->status == Completion::Status::PENDING;
+                if (held->status != Completion::Status::SUBMITTED)
+                    continue;
+
+                if (!_first)
+                    _first = std::move(held);
+                else
+                    _rest.push_back(std::move(held));
+            }
+            return pending;
+        }
+
+        template<class Visit>
+        bool SubmittedUses::observe(Visit&& visit) const {
+            if (!_first)
+                return true;
+            if (!visit(Completion{_first}))
+                return false;
+            return std::ranges::all_of(_rest, [&](const auto& held) { return visit(Completion{held}); });
+        }
+
+        void discard_terminal(UseList& uses) noexcept {
+            std::erase_if(uses, [](const auto& use) {
+                const auto held = use.lock();
+                return !held || held->status == Completion::Status::COMPLETE || held->status == Completion::Status::CANCELLED;
+            });
+        }
+
+        std::uint64_t remaining(std::chrono::steady_clock::time_point start, std::uint64_t timeout) noexcept {
+            if (timeout == UINT64_MAX)
+                return UINT64_MAX;
+            const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+            return std::uint64_t(elapsed) < timeout ? timeout - std::uint64_t(elapsed) : 0;
+        }
+    } // namespace
+
     CompletionObservation::CompletionObservation(const Completion& completion) : _submission(completion.data_) {
         if (!completion)
             return;
@@ -22,10 +88,16 @@ namespace VSL_NAMESPACE {
     }
 
     void ResourceUseState::discard_finished() const {
-        std::erase_if(_uses, [](const auto& use) {
-            const auto status = Completion{use.lock()}.status();
-            return status == Completion::Status::COMPLETE || status == Completion::Status::CANCELLED;
+        // GPUの完了の観測は保持を解放し、deleterがこの一覧へ再入して登録・整理し得る。
+        // 観測を一覧の外で済ませてから、CPU側の一覧を保存済みの結果だけで整理する。
+        // 未送信の使用があっても、他の送信の観測を続ける。
+        SubmittedUses submitted;
+        submitted.add(_uses);
+        submitted.observe([](const Completion& completion) {
+            completion.status();
+            return true;
         });
+        discard_terminal(_uses);
     }
     bool ResourceUseState::busy() const {
         discard_finished();
@@ -36,26 +108,21 @@ namespace VSL_NAMESPACE {
     }
     bool ResourceUseState::WaitAll(std::initializer_list<const ResourceUseState*> states, std::uint64_t timeout) {
         const auto start = std::chrono::steady_clock::now();
-        for (const auto* state : states) {
-            if (!state)
-                continue;
-            state->discard_finished();
-            if (std::ranges::any_of(state->_uses, [](const auto& use) { return Completion{use.lock()}.status() == Completion::Status::PENDING; }))
+        // 最初の観測より前に全状態から、未送信の使用を拒否し、入口の送信済みの使用を集める。
+        // 観測の再入で登録・送信された使用は、待機の対象にしない。
+        SubmittedUses submitted;
+        for (const auto* state : states)
+            if (state && submitted.add(state->_uses))
                 return false;
-        }
-        for (const auto* state : states) {
+        if (!submitted.observe([&](const Completion& completion) { return completion.wait(remaining(start, timeout)); }))
+            return false;
+        // 観測から再登録された使用も残さないよう、全状態を保存済みの結果だけで判定する。
+        return std::ranges::none_of(states, [](const auto* state) {
             if (!state)
-                continue;
-            for (const auto& use : state->_uses) {
-                const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
-                const auto remaining = timeout == UINT64_MAX ? UINT64_MAX : (std::uint64_t(elapsed) < timeout ? timeout - std::uint64_t(elapsed) : 0);
-                const auto completion = Completion{use.lock()};
-                if (completion && !completion.wait(remaining))
-                    return false;
-            }
-            state->discard_finished();
-        }
-        return true;
+                return false;
+            discard_terminal(state->_uses);
+            return !state->_uses.empty();
+        });
     }
     void ResourceUseState::require_idle() const {
         if (busy())
